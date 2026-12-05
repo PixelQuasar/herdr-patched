@@ -3274,7 +3274,10 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
 
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
+            // HERDR: SCROLL-LATENCY: time scroll events from NSEvent to dispatched.
+            let trace = gpui_apple::herdr_scroll_latency::ScrollEventTrace::begin(&event, native_event);
             callback(event);
+            trace.end();
             window_state.lock().event_callback = Some(callback);
         }
     }
@@ -3737,16 +3740,23 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
         return;
     };
     let frames = frames.clone();
+    // HERDR: SCROLL-LATENCY: per-tick hook; it may skip the tick.
+    if gpui_apple::herdr_scroll_latency::on_tick(lock.native_window, lock.renderer.layer_ptr()) {
+        return;
+    }
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };
     drop(lock);
     frames.begin_frame();
+    // HERDR: SCROLL-LATENCY: time the frame.
+    let frame_trace = gpui_apple::herdr_scroll_latency::FrameTrace::begin();
     callback(RequestFrameOptions {
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         ..Default::default()
     });
+    frame_trace.end();
     window_state.lock().request_frame_callback = Some(callback);
     frames.end_frame();
     native_views::check_pointer_after_frame(window_state);

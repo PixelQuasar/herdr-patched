@@ -472,6 +472,8 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
+        // HERDR: SCROLL-LATENCY: time the wait for a drawable.
+        let drawable_wait = crate::herdr_scroll_latency::DrawableWait::begin(&layer, scene, self.presents_with_transaction);
         let Some(drawable) = layer.nextDrawable() else {
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
@@ -479,6 +481,7 @@ impl MetalRenderer {
             );
             return;
         };
+        drawable_wait.end();
         // The drawable was sized when the layer handed it out, which can be
         // before a resize the layer has since taken.
         let texture = drawable.texture();

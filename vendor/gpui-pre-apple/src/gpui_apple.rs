@@ -11,6 +11,8 @@ pub mod keychain;
 mod metal_atlas;
 pub mod metal_renderer;
 pub mod process_info;
+// HERDR: SCROLL-LATENCY: scroll latency hooks and their logic.
+pub mod herdr_scroll_latency;
 
 #[cfg(feature = "font-kit")]
 mod open_type;
