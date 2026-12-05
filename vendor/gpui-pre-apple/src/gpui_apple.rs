@@ -13,6 +13,8 @@ pub mod metal_renderer;
 pub mod process_info;
 // HERDR: SCROLL-LATENCY: opt-in scroll and frame timing.
 pub mod scroll_latency;
+// HERDR: SCROLL-LATENCY: opt-in synthetic scrolling for measurements.
+pub mod scroll_synth;
 
 #[cfg(feature = "font-kit")]
 mod open_type;
