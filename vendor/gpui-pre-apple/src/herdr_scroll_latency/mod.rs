@@ -1,7 +1,8 @@
 //! HERDR: SCROLL-LATENCY: scroll latency work for macOS, kept out of upstream files.
 //!
-//! Upstream files only call the hooks below (`vendor/PATCHES.md` A5, M11).
+//! Upstream files only call the hooks below (`vendor/PATCHES.md` A5–A6, M11).
 
+mod synth;
 mod trace;
 
 use objc2::runtime::AnyObject;
@@ -11,7 +12,8 @@ use std::time::Instant;
 pub use trace::{FrameTrace, ScrollEventTrace};
 
 /// Runs once per display-link tick, before GPUI's frame; `true` skips the tick.
-pub fn on_tick(_native_window: *mut AnyObject, _layer: *mut CAMetalLayer) -> bool {
+pub fn on_tick(native_window: *mut AnyObject, _layer: *mut CAMetalLayer) -> bool {
+    synth::maybe_start(native_window);
     let skip = false;
     trace::record_tick(skip);
     skip
