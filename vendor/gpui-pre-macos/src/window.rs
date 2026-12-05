@@ -3742,6 +3742,10 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let frames = frames.clone();
     // HERDR: SCROLL-LATENCY: optional synthetic scroll gesture for measurements.
     gpui_apple::scroll_synth::maybe_start(lock.native_window);
+    // HERDR: SCROLL-LATENCY: leave the tick to input while drawables wait for the screen.
+    if lock.renderer.frame_gate().should_skip() {
+        return;
+    }
     let Some(mut callback) = lock.request_frame_callback.take() else {
         return;
     };

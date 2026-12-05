@@ -140,6 +140,8 @@ pub struct MetalRenderer {
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
+    // HERDR: SCROLL-LATENCY: skips a tick after a blocking wait for a drawable.
+    frame_gate: crate::frame_gate::FrameGate,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -407,6 +409,7 @@ impl MetalRenderer {
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
+            frame_gate: Default::default(),
             #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
             headless_render_target: None,
         })
@@ -425,6 +428,11 @@ impl MetalRenderer {
 
     pub fn sprite_atlas(&self) -> &Arc<MetalAtlas> {
         &self.sprite_atlas
+    }
+
+    // HERDR: SCROLL-LATENCY: lets the window skip a tick rather than block on a drawable.
+    pub fn frame_gate(&self) -> &crate::frame_gate::FrameGate {
+        &self.frame_gate
     }
 
     pub fn presents_with_transaction(&self) -> bool {
@@ -472,11 +480,11 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
-        // HERDR: SCROLL-LATENCY: note repeated presents, time the wait for a drawable.
+        // HERDR: SCROLL-LATENCY: note repeated presents, time the wait for a drawable for the frame gate.
         crate::scroll_latency::record_present(scene);
         let drawable_wait = std::time::Instant::now();
         let drawable = layer.nextDrawable();
-        crate::scroll_latency::record_drawable_wait(drawable_wait.elapsed(), self.presents_with_transaction);
+        self.frame_gate.drawable_waited(drawable_wait.elapsed(), self.presents_with_transaction);
         let Some(drawable) = drawable else {
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",

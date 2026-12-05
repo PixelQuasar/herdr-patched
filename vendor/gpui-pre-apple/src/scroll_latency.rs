@@ -60,6 +60,7 @@ struct Stats {
     events_since_frame: u32,
     max_events_per_frame: u32,
     transaction_presents: u32,
+    skipped_ticks: u32,
     presents: u32,
     repeat_presents: u32,
 }
@@ -75,6 +76,7 @@ impl Default for Stats {
             events_since_frame: 0,
             max_events_per_frame: 0,
             transaction_presents: 0,
+            skipped_ticks: 0,
             presents: 0,
             repeat_presents: 0,
         }
@@ -100,7 +102,7 @@ fn with_stats(f: impl FnOnce(&mut Stats)) {
         if stats.started.elapsed() >= Duration::from_secs(1) {
             if !stats.age.samples.is_empty() || !stats.drawable.samples.is_empty() {
                 eprintln!(
-                    "scroll-trace: t={:.0} age[{}] dispatch[{}] frame[{}] drawable[{}] max_events_per_frame={} transaction_presents={} presents={} repeat_presents={}",
+                    "scroll-trace: t={:.0} age[{}] dispatch[{}] frame[{}] drawable[{}] max_events_per_frame={} transaction_presents={} skipped_ticks={} presents={} repeat_presents={}",
                     process_start().elapsed().as_secs_f64(),
                     stats.age.summary(),
                     stats.dispatch.summary(),
@@ -108,6 +110,7 @@ fn with_stats(f: impl FnOnce(&mut Stats)) {
                     stats.drawable.summary(),
                     stats.max_events_per_frame,
                     stats.transaction_presents,
+                    stats.skipped_ticks,
                     stats.presents,
                     stats.repeat_presents,
                 );
@@ -177,6 +180,11 @@ impl FrameTrace {
             record_frame(started.elapsed());
         }
     }
+}
+
+/// Records a display-link tick and whether the frame gate skipped it.
+pub fn record_tick(skipped: bool) {
+    with_stats(|stats| stats.skipped_ticks += skipped as u32);
 }
 
 /// Records a present of `scene`. GPUI swaps two frames' buffers on every draw, so the same

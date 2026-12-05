@@ -11,6 +11,8 @@ pub mod keychain;
 mod metal_atlas;
 pub mod metal_renderer;
 pub mod process_info;
+// HERDR: SCROLL-LATENCY: skip a tick instead of blocking on a drawable.
+pub mod frame_gate;
 // HERDR: SCROLL-LATENCY: opt-in scroll and frame timing.
 pub mod scroll_latency;
 // HERDR: SCROLL-LATENCY: opt-in synthetic scrolling for measurements.
