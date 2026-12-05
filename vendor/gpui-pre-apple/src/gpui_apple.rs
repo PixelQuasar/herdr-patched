@@ -11,6 +11,8 @@ pub mod keychain;
 mod metal_atlas;
 pub mod metal_renderer;
 pub mod process_info;
+// HERDR: SCROLL-LATENCY: opt-in scroll and frame timing.
+pub mod scroll_latency;
 
 #[cfg(feature = "font-kit")]
 mod open_type;

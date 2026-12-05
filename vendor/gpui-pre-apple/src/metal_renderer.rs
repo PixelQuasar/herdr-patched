@@ -472,7 +472,12 @@ impl MetalRenderer {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
         }
-        let Some(drawable) = layer.nextDrawable() else {
+        // HERDR: SCROLL-LATENCY: note repeated presents, time the wait for a drawable.
+        crate::scroll_latency::record_present(scene);
+        let drawable_wait = std::time::Instant::now();
+        let drawable = layer.nextDrawable();
+        crate::scroll_latency::record_drawable_wait(drawable_wait.elapsed(), self.presents_with_transaction);
+        let Some(drawable) = drawable else {
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",
                 layer.drawableSize()
