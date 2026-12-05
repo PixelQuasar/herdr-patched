@@ -70,6 +70,9 @@ use uuid::Uuid;
 pub(crate) mod a11y;
 mod native_view;
 mod prompts;
+// HERDR: RAM-CACHE: keep element states of subtrees skipped for a frame.
+mod herdr_ram_cache;
+pub use herdr_ram_cache::{KeptElementStates, SavedElementIds};
 
 pub use a11y::A11ySubtreeBuilder;
 use native_view::NativeViewState;
