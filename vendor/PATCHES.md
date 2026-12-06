@@ -259,3 +259,11 @@ Run these once Stage 2a (GPUI `0.3.14`) and Stage 2b (`gpui-base`) are joined:
 9. **COLRv1 emoji & swash empty bitmap guard (G10, W3, W4)**: `cargo test --test colrv1` on Linux.
 10. **Live SVG/image reload, FileDrop, focus yield, mouse observers (G3, G4, G5, G6, G7, A2, W2, Win3)**: `src/window.rs` image/SVG/blur tests + `src/mods/lifecycle_tests.rs` drag/file-drop tests + `src/mods/render_tests.rs` animation test.
 11. **macOS keyboard/IME, Prohibited activation, & Liquid Glass blur (G2, G8, M4, M5, M7)**: `cargo test -p gpui-pre-macos` (8 `events::tests`), `src/keys.rs` & `src/terminal.rs` Option-as-Alt tests, `herdr-app check` Dock test, Vietnamese Telex / `Fn+Esc` / Caps Lock manual test, and blurred layout test on macOS 26+ (comparing with and without M7).
+
+## Downstream series `ram-cache` (`vendor/gpui-pre`)
+
+Carried outside upstream Herdr; its `RC` IDs never take an upstream number.
+
+| ID | Commit | What | Why | Upstream status (`0.3.14`) | How it is tested (unit + Stage 2c scenario) | Delete when |
+| --- | --- | --- | --- | --- | --- | --- |
+| RC1 | `fix(vendor): keep element states of subtrees skipped for a frame` | Adds `src/window/herdr_ram_cache.rs` (hooked in `src/window.rs`): `Window::element_states_mark`, `KeptElementStates::extend_since`, `Window::keep_element_states` and `Window::save_element_ids` / `with_saved_element_ids`. | Lets `herdr-shell`'s off-screen scroll rows (`ram_cache::offscreen`) skip drawing a row for a frame without dropping its element state, and build it later under the element-id stack it had at render. | **Missing**. | `cargo test --locked -p herdr-shell lazy_rows_change_nothing_a_script_can_see` | Upstream both lets a skipped subtree keep its element state and builds a subtree later under a saved element-id path; check both users in `ram_cache::offscreen` (`Row::prepaint`, the lazy build in `rows`). |
