@@ -1330,6 +1330,15 @@ impl ThumbGeometry {
     }
 }
 
+// HERDR: RASTER-CACHE: where the thumb sits for the handle's offset now.
+fn thumb_position(handle: &Rc<dyn ScrollbarHandle>, geometry: ThumbGeometry, vertical: bool) -> Rc<dyn Fn() -> Point<Pixels>> {
+    let handle = handle.clone();
+    Rc::new(move || {
+        let offset = handle.offset();
+        if vertical { point(px(0.), geometry.start(offset.y)) } else { point(geometry.start(offset.x), px(0.)) }
+    })
+}
+
 impl Element for Scrollbar {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -1712,6 +1721,7 @@ impl Element for Scrollbar {
 
                     window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
 
+                    let thumb_position = thumb_position(&self.scroll_handle, geometry, is_vertical); // HERDR: RASTER-CACHE:
                     let paint = |cx: &mut Window| {
                         cx.paint_quad(fill(painted_bounds, painted_track_bg));
 
@@ -1738,9 +1748,7 @@ impl Element for Scrollbar {
                             border_style: BorderStyle::default(),
                         });
 
-                        cx.paint_quad(
-                            fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius),
-                        );
+                        cx.raster_follow(thumb_position.clone(), |cx| cx.paint_quad(fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius))); // HERDR: RASTER-CACHE:
                     };
                     // GPUI Fast keeps the layer bounds to record scroll layers.
                     #[cfg(feature = "gpui-fast")]
@@ -1752,14 +1760,17 @@ impl Element for Scrollbar {
                         let state = scrollbar_state.clone();
                         let scroll_handle = self.scroll_handle.clone();
 
-                        move |event: &ScrollEvent, phase, _, cx| {
+                        move |event: &ScrollEvent, phase, window, cx| {
                             if phase.bubble() && hitbox_bounds.contains(&event.position) {
                                 if scroll_handle.offset() != state.get().last_scroll_offset {
                                     state.set(state.get().with_last_scroll(
                                         scroll_handle.offset(),
                                         Some(Instant::now()),
                                     ));
-                                    cx.notify(view_id);
+                                    let shown = state.get().visibility.sample(Instant::now()); // HERDR: RASTER-CACHE: a shown bar moves with its view's replay.
+                                    if shown.running || shown.opacity < 1.0 || !window.raster_scrolls(view_id) {
+                                        cx.notify(view_id);
+                                    }
                                 }
                             }
                         }
