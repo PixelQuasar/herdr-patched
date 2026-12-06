@@ -825,6 +825,9 @@ fn materialize_node(
         || matches!(component, Component::Registered(_))
     {
         Children::new()
+    } else if let Some(rows) = crate::ram_cache::offscreen::children(runtime, snapshot, arena, id, &component, &refinement, behavior.scroll_y, behavior.scroll_x, inherited, materialize_node, window, cx) {
+        // HERDR: RAM-CACHE: off-screen rows of a vertical scroll area are drawn lazily.
+        rows.into_iter().collect()
     } else {
         node.children()
             .iter()

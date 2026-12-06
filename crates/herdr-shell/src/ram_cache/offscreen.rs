@@ -1,0 +1,702 @@
+//! Lazy off-screen rows of a vertical scroll area.
+//!
+//! Scrolling notifies the view that owns the scroll area, so every frame of a
+//! scroll rebuilds that view from its unchanged snapshot: every row is
+//! materialized, laid out, prepainted and painted, though only a few are on
+//! screen. This keeps the measured height of each row, keyed by what the row
+//! describes. A row with a known height takes a fixed-height slot in layout,
+//! is built only if the slot is on screen, and otherwise keeps its element
+//! state alive without being drawn. A height is used only once two draws in a
+//! row measured it alike (a text view may show its old text for a frame), and
+//! rows within a screen of the visible part are always laid out as usual, so
+//! what a script reads of the scroll area matches a full draw.
+//!
+//! A row is eligible only when nothing in it can change size or behavior
+//! between snapshots without changing its description: no inputs, nested
+//! views, registered or module components, animations, focus, or window-wide
+//! listeners. A cached height is checked against the slot's width and the
+//! inherited text style on every frame; a row whose real height turns out to
+//! differ is remeasured and the view is drawn again. While text is selected
+//! every row is drawn, so a selection can reach rows scrolled out of view.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fmt::Write as _,
+    hash::{Hash, Hasher},
+    rc::Rc,
+};
+
+use gpui::{
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, EntityId, GlobalElementId,
+    InspectorElementId, IntoElement, KeptElementStates, LayoutId, Pixels, Size, Style, Window,
+    px,
+};
+
+use crate::{
+    engine::ShellRuntime,
+    snapshot::RenderSnapshot,
+    spec::{Component, SpecArena, SpecId, SpecOp},
+};
+
+/// The signature of `materialize_node`, passed in so it stays private.
+pub(crate) type Materialize = fn(
+    &Rc<ShellRuntime>,
+    Option<&RenderSnapshot>,
+    &SpecArena,
+    SpecId,
+    gpui::Hsla,
+    &mut Window,
+    &mut App,
+) -> AnyElement;
+
+/// The children of node `id` as rows of a vertical scroll area, or `None` to
+/// materialize them as usual.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn children(
+    runtime: &Rc<ShellRuntime>,
+    snapshot: Option<&RenderSnapshot>,
+    arena: &SpecArena,
+    id: SpecId,
+    component: &Component,
+    refinement: &gpui::StyleRefinement,
+    scroll_y: bool,
+    scroll_x: bool,
+    inherited: gpui::Hsla,
+    materialize: Materialize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Vec<AnyElement>> {
+    if !super::offscreen_enabled() {
+        forget();
+        return None;
+    }
+    if !column_scroll(component, refinement, scroll_y, scroll_x) {
+        return None;
+    }
+    rows(runtime, snapshot, arena, id, inherited, materialize, window, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rows(
+    runtime: &Rc<ShellRuntime>,
+    snapshot: Option<&RenderSnapshot>,
+    arena: &SpecArena,
+    id: SpecId,
+    inherited: gpui::Hsla,
+    materialize: Materialize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Vec<AnyElement>> {
+    let container = arena.node(id)?;
+    let children = container.children();
+    if children.len() < 2 {
+        return None;
+    }
+    let snapshot = snapshot.filter(|snapshot| std::ptr::eq(snapshot.arena(), arena))?;
+    if gpui_base::TextSelection::has_selection(window, cx) {
+        return None;
+    }
+    let view = window.current_view();
+    let place = MEMO.with_borrow_mut(|memo| memo.for_view(view, snapshot).ordinal(id));
+    let keys = row_keys(view, snapshot, container, place);
+    let mut rows = Vec::with_capacity(children.len());
+    for (child, key) in children.iter().zip(keys) {
+        let Some(key) = key else {
+            rows.push(materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx));
+            continue;
+        };
+        let size = STORE.with_borrow_mut(|store| store.size(key));
+        let row = match size {
+            Some(size) => {
+                let runtime = runtime.clone();
+                let snapshot = snapshot.clone();
+                let child = *child;
+                let ids = window.save_element_ids();
+                Row::lazy(
+                    key,
+                    size,
+                    outer(arena, child),
+                    Box::new(move |window, cx| {
+                        window.with_saved_element_ids(&ids, |window| {
+                            materialize(&runtime, Some(&snapshot), snapshot.arena(), child, inherited, window, cx)
+                        })
+                    }),
+                )
+            }
+            None => {
+                super::trace(|trace| trace.rows_eager += 1);
+                let mark = window.element_states_mark();
+                let element = materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx);
+                let mut row = Row::eager(key, element);
+                row.states.extend_since(window, mark);
+                row
+            }
+        };
+        rows.push(row.into_any_element());
+    }
+    Some(rows)
+}
+
+/// The parts of a row's own style that place it among its siblings, which its
+/// slot keeps: margins, position, alignment and flex growth.
+fn outer(arena: &SpecArena, id: SpecId) -> gpui::StyleRefinement {
+    let mut style = gpui::StyleRefinement::default();
+    for op in arena.node(id).map(|node| node.ops()).unwrap_or_default() {
+        match op {
+            SpecOp::NullaryStyle(index) => style = crate::style::apply_nullary(*index, style),
+            SpecOp::ParamStyle(name, args) => {
+                if let Ok(next) = crate::style::apply_param(name, args, style.clone()) {
+                    style = next;
+                }
+            }
+            _ => {}
+        }
+    }
+    gpui::StyleRefinement {
+        margin: style.margin,
+        position: style.position,
+        inset: style.inset,
+        align_self: style.align_self,
+        flex_grow: style.flex_grow,
+        flex_basis: style.flex_basis,
+        ..Default::default()
+    }
+}
+
+/// Drops everything the caches hold, once they are switched off.
+fn forget() {
+    STORE.with_borrow_mut(|store| {
+        if !store.rows.is_empty() || !store.strikes.is_empty() {
+            *store = Store::default();
+        }
+    });
+    MEMO.with_borrow_mut(|memo| {
+        if !memo.views.is_empty() {
+            memo.views.clear();
+        }
+    });
+}
+
+/// How many rows this thread has skipped so far.
+#[cfg(test)]
+pub(crate) fn skipped() -> u64 {
+    SKIPPED.with(std::cell::Cell::get)
+}
+
+/// Whether a node is a vertical scroll area that stacks its children in a column.
+fn column_scroll(component: &Component, refinement: &gpui::StyleRefinement, scroll_y: bool, scroll_x: bool) -> bool {
+    if !scroll_y || scroll_x {
+        return false;
+    }
+    let (display, direction) = match component {
+        Component::VFlex => (gpui::Display::Flex, gpui::FlexDirection::Column),
+        Component::HFlex => (gpui::Display::Flex, gpui::FlexDirection::Row),
+        Component::Div => (gpui::Display::Block, gpui::FlexDirection::Row),
+        _ => return false,
+    };
+    match refinement.display.unwrap_or(display) {
+        gpui::Display::Block => true,
+        gpui::Display::Flex => refinement.flex_direction.unwrap_or(direction) == gpui::FlexDirection::Column,
+        _ => false,
+    }
+}
+
+/// One key per child: its content, its rank among identical siblings, and
+/// the view; `None` for a child that must always be drawn.
+fn row_keys(view: EntityId, snapshot: &RenderSnapshot, container: &crate::spec::SpecNode, place: u64) -> Vec<Option<u64>> {
+    let children = container.children();
+    let mut own = HashWriter(std::hash::DefaultHasher::new());
+    for op in container.ops() {
+        match op {
+            SpecOp::Callback(name, _) => {
+                let _ = write!(own, "c{name}");
+            }
+            SpecOp::ActionCallback(name, _) => {
+                let _ = write!(own, "a{name}");
+            }
+            op => {
+                let _ = write!(own, "{op:?}");
+            }
+        }
+    }
+    let own = own.0.finish();
+    let hashes: Vec<Option<u64>> = MEMO.with_borrow_mut(|memo| {
+        let entry = memo.for_view(view, snapshot);
+        children
+            .iter()
+            .map(|child| {
+                *entry.hashes.entry(*child).or_insert_with(|| {
+                    super::trace(|trace| trace.hashed += 1);
+                    content_hash(snapshot.arena(), *child)
+                })
+            })
+            .collect()
+    });
+    let mut seen: HashMap<u64, u32> = HashMap::new();
+    hashes
+        .into_iter()
+        .map(|hash| {
+            let hash = hash?;
+            let rank = seen.entry(hash).or_default();
+            *rank += 1;
+            let mut hasher = std::hash::DefaultHasher::new();
+            (hash, *rank, own, place, view.as_u64()).hash(&mut hasher);
+            Some(hasher.finish())
+        })
+        .collect()
+}
+
+/// What a subtree describes, apart from callback identities; `None` when the
+/// subtree must not be skipped.
+fn content_hash(arena: &SpecArena, root: SpecId) -> Option<u64> {
+    let mut hasher = HashWriter(std::hash::DefaultHasher::new());
+    let mut stack = vec![root];
+    let mut visited = 0usize;
+    while let Some(id) = stack.pop() {
+        visited += 1;
+        if visited > 20_000 {
+            return None;
+        }
+        let node = arena.node(id)?;
+        let component = node.component()?;
+        if !allowed(component) {
+            return None;
+        }
+        write!(hasher, "<{component:?}").ok()?;
+        for op in node.ops() {
+            match op {
+                SpecOp::Callback(name, _) => {
+                    if denied_callback(name) {
+                        return None;
+                    }
+                    write!(hasher, "c{name}").ok()?;
+                }
+                SpecOp::ActionCallback(..) | SpecOp::RegisteredMethod(_) => return None,
+                SpecOp::Method(name, args) => {
+                    if denied_method(name) {
+                        return None;
+                    }
+                    write!(hasher, "m{name}{args:?}").ok()?;
+                }
+                SpecOp::StateStyle(name, detached) | SpecOp::Slot(name, detached) => {
+                    write!(hasher, "s{name}").ok()?;
+                    stack.push(*detached);
+                }
+                op => write!(hasher, "{op:?}").ok()?,
+            }
+        }
+        write!(hasher, "#{}", node.children().len()).ok()?;
+        stack.extend(node.children().iter().rev());
+    }
+    Some(hasher.0.finish())
+}
+
+fn allowed(component: &Component) -> bool {
+    matches!(
+        component,
+        Component::Div
+            | Component::HFlex
+            | Component::VFlex
+            | Component::TextView(_)
+            | Component::Text(_)
+            | Component::Svg(_)
+    )
+}
+
+fn denied_method(name: &str) -> bool {
+    matches!(
+        name,
+        "frames"
+            | "loop"
+            | "spin"
+            | "spring"
+            | "transition"
+            | "track_focus"
+            | "content_focus_handle"
+            | "tab_index"
+            | "tab_stop"
+            | "key_context"
+            | "autofocus"
+            | "drag_paths"
+    ) || name.contains("focus")
+}
+
+fn denied_callback(name: &str) -> bool {
+    name.starts_with("on_window_")
+        || name.starts_with("on_key_")
+        || name.starts_with("on_drop")
+        || name == "on_modifiers_changed"
+        || name == "on_action"
+}
+
+struct HashWriter(std::hash::DefaultHasher);
+
+impl std::fmt::Write for HashWriter {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.write(text.as_bytes());
+        Ok(())
+    }
+}
+
+/// Content hashes of the last snapshot each view was drawn from.
+#[derive(Default)]
+struct Memo {
+    views: HashMap<EntityId, MemoEntry>,
+    tick: u64,
+}
+
+struct MemoEntry {
+    snapshot: RenderSnapshot,
+    hashes: HashMap<SpecId, Option<u64>>,
+    scrolls: Vec<SpecId>,
+    used: u64,
+}
+
+impl MemoEntry {
+    /// Which scroll area of the view this is, counted in the order they are drawn.
+    fn ordinal(&mut self, id: SpecId) -> u64 {
+        let index = self.scrolls.iter().position(|scroll| *scroll == id).unwrap_or_else(|| {
+            self.scrolls.push(id);
+            self.scrolls.len() - 1
+        });
+        index as u64
+    }
+}
+
+impl Memo {
+    fn for_view(&mut self, view: EntityId, snapshot: &RenderSnapshot) -> &mut MemoEntry {
+        self.tick += 1;
+        let tick = self.tick;
+        if self.views.len() > 8 {
+            let oldest = tick.saturating_sub(1_000);
+            self.views.retain(|_, entry| entry.used >= oldest);
+        }
+        let entry = self.views.entry(view).or_insert_with(|| MemoEntry {
+            snapshot: snapshot.clone(),
+            hashes: HashMap::new(),
+            scrolls: Vec::new(),
+            used: tick,
+        });
+        if !std::ptr::eq(entry.snapshot.arena(), snapshot.arena()) {
+            entry.snapshot = snapshot.clone();
+            entry.hashes.clear();
+            entry.scrolls.clear();
+        }
+        entry.used = tick;
+        entry
+    }
+}
+
+/// What a drawn row measured.
+struct Measured {
+    height: Pixels,
+    width: Pixels,
+    viewport: Pixels,
+    window: Size<Pixels>,
+    text: u64,
+    states: KeptElementStates,
+    used: u64,
+    near: bool,
+    confirmed: bool,
+}
+
+impl Measured {
+    fn same_as(&self, other: &Measured) -> bool {
+        (self.height - other.height).abs() < px(0.5)
+            && (self.width - other.width).abs() < px(0.5)
+            && (self.viewport - other.viewport).abs() < px(0.5)
+            && self.window == other.window
+            && self.text == other.text
+    }
+
+    fn fits(&self, window: &Window) -> bool {
+        self.window == window.viewport_size() && self.text == text_key(window)
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + 64 + self.states.len() * 96
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    rows: HashMap<u64, Measured>,
+    strikes: HashMap<u64, u8>,
+    bytes: usize,
+    tick: u64,
+    swept: Option<(std::time::Instant, u64)>,
+}
+
+const STRIKES: u8 = 3;
+
+/// How long a row no view asks about is kept.
+const UNUSED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl Store {
+    fn size(&mut self, key: u64) -> Option<Size<Pixels>> {
+        self.tick += 1;
+        let tick = self.tick;
+        if self.strikes.get(&key).is_some_and(|strikes| *strikes >= STRIKES) {
+            return None;
+        }
+        let row = self.rows.get_mut(&key)?;
+        row.used = tick;
+        (row.confirmed && !row.near).then_some(Size { width: row.width, height: row.height })
+    }
+
+    fn get(&self, key: u64) -> Option<&Measured> {
+        self.rows.get(&key)
+    }
+
+    fn strike(&mut self, key: u64) {
+        if self.strikes.len() > 100_000 {
+            self.strikes.clear();
+        }
+        *self.strikes.entry(key).or_default() += 1;
+        self.remove(key);
+    }
+
+    fn remove(&mut self, key: u64) {
+        if let Some(row) = self.rows.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(row.bytes());
+        }
+    }
+
+    fn put(&mut self, key: u64, mut row: Measured) {
+        self.tick += 1;
+        row.used = self.tick;
+        row.confirmed = self.rows.get(&key).is_some_and(|previous| previous.same_as(&row));
+        self.remove(key);
+        self.bytes += row.bytes();
+        self.rows.insert(key, row);
+        self.sweep();
+        let budget = super::budget_bytes();
+        while self.bytes > budget && !self.rows.is_empty() {
+            let mut ages: Vec<u64> = self.rows.values().map(|row| row.used).collect();
+            ages.sort_unstable();
+            let cutoff = ages[ages.len() / 4];
+            self.rows.retain(|_, row| row.used > cutoff);
+            self.bytes = self.rows.values().map(Measured::bytes).sum();
+        }
+        let (entries, bytes) = (self.rows.len(), self.bytes);
+        super::trace(|trace| {
+            trace.entries = entries;
+            trace.bytes = bytes;
+        });
+    }
+
+    /// Drops rows not asked about since the sweep before, one sweep a minute.
+    fn sweep(&mut self) {
+        let now = std::time::Instant::now();
+        let Some((at, tick)) = self.swept else {
+            self.swept = Some((now, self.tick));
+            return;
+        };
+        if now.duration_since(at) < UNUSED_FOR {
+            return;
+        }
+        self.rows.retain(|_, row| row.used > tick);
+        self.bytes = self.rows.values().map(Measured::bytes).sum();
+        self.swept = Some((now, self.tick));
+    }
+}
+
+thread_local! {
+    static SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STORE: RefCell<Store> = RefCell::new(Store::default());
+    static MEMO: RefCell<Memo> = RefCell::new(Memo::default());
+}
+
+fn text_key(window: &Window) -> u64 {
+    let style = window.text_style();
+    let mut hasher = HashWriter(std::hash::DefaultHasher::new());
+    let _ = write!(
+        hasher,
+        "{:?}{:?}{:?}{:?}{:?}{:?}{}",
+        style.font_family,
+        style.font_size,
+        style.line_height,
+        style.font_weight,
+        style.font_style,
+        window.rem_size(),
+        window.scale_factor(),
+    );
+    hasher.0.finish()
+}
+
+type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
+
+/// A row of a scroll area, drawn now or only when on screen.
+struct Row {
+    key: u64,
+    near: bool,
+    size: Option<Size<Pixels>>,
+    outer: gpui::StyleRefinement,
+    build: Option<Build>,
+    element: Option<AnyElement>,
+    states: KeptElementStates,
+}
+
+impl Row {
+    fn eager(key: u64, element: AnyElement) -> Self {
+        Self {
+            key,
+            near: true,
+            size: None,
+            outer: gpui::StyleRefinement::default(),
+            build: None,
+            element: Some(element),
+            states: KeptElementStates::default(),
+        }
+    }
+
+    fn lazy(key: u64, size: Size<Pixels>, outer: gpui::StyleRefinement, build: Build) -> Self {
+        Self { key, near: false, size: Some(size), outer, build: Some(build), element: None, states: KeptElementStates::default() }
+    }
+
+    fn measure(&mut self, bounds: Bounds<Pixels>, height: Pixels, window: &Window) {
+        let row = Measured {
+            height,
+            width: bounds.size.width,
+            viewport: window.content_mask().bounds.size.width,
+            window: window.viewport_size(),
+            text: text_key(window),
+            states: std::mem::take(&mut self.states),
+            used: 0,
+            near: self.near,
+            confirmed: false,
+        };
+        STORE.with_borrow_mut(|store| store.put(self.key, row));
+    }
+}
+
+impl Element for Row {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<Pixels>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        if let Some(element) = self.element.as_mut() {
+            let mark = window.element_states_mark();
+            let layout = element.request_layout(window, cx);
+            self.states.extend_since(window, mark);
+            return (layout, ());
+        }
+        let fits = STORE.with_borrow(|store| store.get(self.key).is_some_and(|row| row.fits(window)));
+        if let Some(build) = self.build.take_if(|_| !fits) {
+            super::trace(|trace| trace.rows_invalid += 1);
+            let mark = window.element_states_mark();
+            let mut element = build(window, cx);
+            let layout = element.request_layout(window, cx);
+            self.states.extend_since(window, mark);
+            self.element = Some(element);
+            return (layout, ());
+        }
+        let size = self.size.unwrap_or_default();
+        let mut style = Style::default();
+        gpui::Refineable::refine(&mut style, &self.outer);
+        style.size.width = size.width.into();
+        style.size.height = size.height.into();
+        style.flex_shrink = 0.;
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Pixels> {
+        let mask = window.content_mask().bounds;
+        let margin = mask.size.height;
+        self.near = bounds.top() < mask.bottom() + margin && bounds.bottom() > mask.top() - margin;
+        if let Some(element) = self.element.as_mut() {
+            let mark = window.element_states_mark();
+            element.prepaint(window, cx);
+            self.states.extend_since(window, mark);
+            return Some(bounds.size.height);
+        }
+        let valid = STORE.with_borrow(|store| {
+            store.get(self.key).is_some_and(|row| {
+                (row.viewport - window.content_mask().bounds.size.width).abs() < px(0.5)
+                    && (row.width - bounds.size.width).abs() < px(0.5)
+                    && row.text == text_key(window)
+            })
+        });
+        if !valid {
+            super::trace(|trace| trace.rows_invalid += 1);
+            STORE.with_borrow_mut(|store| store.remove(self.key));
+            window.request_animation_frame();
+        }
+        let visible = window.content_mask().bounds.intersects(&bounds);
+        if !visible && valid {
+            SKIPPED.with(|skipped| skipped.set(skipped.get() + 1));
+            super::trace(|trace| trace.rows_skipped += 1);
+            STORE.with_borrow(|store| {
+                if let Some(row) = store.get(self.key) {
+                    window.keep_element_states(&row.states);
+                }
+            });
+            return None;
+        }
+        let build = self.build.take()?;
+        super::trace(|trace| trace.rows_built += 1);
+        let mark = window.element_states_mark();
+        let mut element = build(window, cx);
+        let available = Size {
+            width: AvailableSpace::Definite(bounds.size.width),
+            height: AvailableSpace::MinContent,
+        };
+        let size = element.layout_as_root(available, window, cx);
+        element.prepaint_at(bounds.origin, window, cx);
+        self.states.extend_since(window, mark);
+        self.element = Some(element);
+        if !valid {
+            return None;
+        }
+        if (size.height - bounds.size.height).abs() >= px(0.5) {
+            super::trace(|trace| trace.rows_resized += 1);
+            STORE.with_borrow_mut(|store| store.strike(self.key));
+            window.request_animation_frame();
+        }
+        Some(size.height)
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        height: &mut Option<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(element) = self.element.as_mut() else {
+            return;
+        };
+        let mark = window.element_states_mark();
+        element.paint(window, cx);
+        self.states.extend_since(window, mark);
+        if let Some(height) = *height {
+            self.measure(bounds, height, window);
+        }
+    }
+}
