@@ -1263,7 +1263,7 @@ declare module "gpui-kit" {
      * Turns an `svg` once every `ms`, forever (a spinner: draw an arc).
      * Runs natively at about 30 fps, only while drawn. `ms` at least 100.
      */
-    spin<Self extends Element>(this: Self, ms: number): Self;
+    spin<Self extends Element>(this: Self, ms: number, options?: import("gpui-shell").SpinOptions): Self;
 
     /**
      * Which thumb of a range slider a `SliderThumb` is: the one at the start
@@ -22182,6 +22182,15 @@ declare module "gpui-shell" {
     period?: number;
     /** Default ease-in-out. */
     easing?: MotionEasing;
+  }
+  export interface SpinOptions {
+    /**
+     * Draws the svg `scale` times its laid-out size. It is rasterized at the
+     * laid-out size first, so this suits smooth images such as gradients.
+     */
+    scale?: number;
+    /** Steps per second, 1 to 120; default 10. */
+    fps?: number;
   }
   export interface SpringPolicy {
     /** Approximate response period in milliseconds. */

@@ -6162,6 +6162,7 @@ globalThis.__gpui = (() => {
     __apply(this.__id, "spin", [period]);
     return this;
   };
+  methods["spin"] = __herdrSpinOptions(methods.spin); // ANIM-REDRAW:
 
   // Announced, not laid out: `axis` sets the semantic orientation of a
   // grouping container and never turns it into a row or a column. Checked here
@@ -8094,6 +8095,7 @@ impl ShellRuntime {
             overlay::install(ctx, &ctx.globals())?;
             window_api::install(ctx)?;
 
+            ctx.eval::<(), _>(crate::anim_scene::SPIN_OPTIONS_JS)?; // ANIM-REDRAW:
             ctx.eval::<(), _>(PRELUDE)?;
 
             // Registered exports live apart from the built-in module object.

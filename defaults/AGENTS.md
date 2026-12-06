@@ -1304,6 +1304,9 @@ Rules:
   and stop when it turns false. Read it in `render` and restart when true.
   `window()` is null when there is no window (`herdr-app check`), so use `?.`.
   See `herdr.d.ts` for what each platform reports.
+- `svg(path).spin(ms, { scale, fps })` turns a small smooth svg, such as a
+  gradient, drawn `scale` times larger at `fps` steps a second (default 10):
+  it is rasterized at its laid-out size, so a 128 px layer can ring a box.
 
 ### UI
 
