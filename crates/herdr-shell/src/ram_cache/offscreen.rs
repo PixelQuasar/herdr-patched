@@ -114,6 +114,7 @@ fn rows(
             continue;
         };
         let size = STORE.with_borrow_mut(|store| store.size(key));
+        let size = size.or_else(|| crate::raster_cache::size(key, window)); // HERDR: RASTER-CACHE: a row that can replay is not built.
         let row = match size {
             Some(size) => {
                 let runtime = runtime.clone();
@@ -689,7 +690,7 @@ impl Element for Row {
         self.near = bounds.top() < mask.bottom() + margin && bounds.bottom() > mask.top() - margin;
         if let Some(element) = self.element.as_mut() {
             let mark = window.element_states_mark();
-            element.prepaint(window, cx);
+            crate::raster_cache::prepaint(self.key, bounds, window, cx, |window, cx| element.prepaint(window, cx)); // HERDR: RASTER-CACHE:
             self.states.extend_since(window, mark);
             return Some(bounds.size.height);
         }
@@ -704,6 +705,10 @@ impl Element for Row {
             super::trace(|trace| trace.rows_invalid += 1);
             STORE.with_borrow_mut(|store| store.remove(self.key));
             window.request_animation_frame();
+        }
+        if valid && crate::raster_cache::replay_prepaint(self.key, bounds, window, cx) {
+            STORE.with_borrow(|store| store.get(self.key).map(|row| window.keep_element_states(&row.states)));
+            return None; // HERDR: RASTER-CACHE: a moved row is replayed.
         }
         let visible = window.content_mask().bounds.intersects(&bounds);
         if !visible && valid {
@@ -725,7 +730,7 @@ impl Element for Row {
             height: AvailableSpace::MinContent,
         };
         let size = element.layout_as_root(available, window, cx);
-        element.prepaint_at(bounds.origin, window, cx);
+        crate::raster_cache::prepaint(self.key, bounds, window, cx, |window, cx| element.prepaint_at(bounds.origin, window, cx)); // HERDR: RASTER-CACHE:
         self.states.extend_since(window, mark);
         self.element = Some(element);
         if !valid {
@@ -750,10 +755,10 @@ impl Element for Row {
         cx: &mut App,
     ) {
         let Some(element) = self.element.as_mut() else {
-            return;
+            return crate::raster_cache::replay_paint(self.key, window); // HERDR: RASTER-CACHE:
         };
         let mark = window.element_states_mark();
-        element.paint(window, cx);
+        crate::raster_cache::paint(self.key, window, cx, |window, cx| element.paint(window, cx)); // HERDR: RASTER-CACHE:
         self.states.extend_since(window, mark);
         if let Some(height) = *height {
             self.measure(bounds, height, window);

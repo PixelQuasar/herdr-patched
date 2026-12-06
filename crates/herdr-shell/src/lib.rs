@@ -83,6 +83,8 @@ pub mod policy;
 pub(crate) mod process;
 // HERDR: RAM-CACHE: bounded memory-for-CPU caches.
 pub(crate) mod ram_cache;
+// HERDR: RASTER-CACHE: scroll rows replayed while their scroll area moves.
+pub(crate) mod raster_cache;
 pub mod root;
 pub(crate) mod runtime;
 pub(crate) mod scope;
