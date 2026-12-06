@@ -31,7 +31,7 @@ export default class Chat extends View {
   render(cx) {
     return v_flex().size_full()
       .child(div().h(30).child(`clicked=${this.clicked.join(",")}`))
-      .child(v_flex().id("content").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.handle).gap(8).px(10)
+      .child(v_flex().id("content").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.handle).gap(8).px(10)
         .children(this.messages.map((m, i) => this.row(m, i))));
   }
   row(m, i) {
@@ -48,10 +48,12 @@ struct Run {
     probe: String,
     selected: String,
     replayed: u64,
+    views: u64,
 }
 
-fn run(cx: &mut TestAppContext, on: bool) -> Run {
+fn run(cx: &mut TestAppContext, on: bool, scroll_views: bool) -> Run {
     super::force(Some(on));
+    super::force_scroll(Some(scroll_views));
     crate::ram_cache::force(Some(true));
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -124,28 +126,40 @@ fn run(cx: &mut TestAppContext, on: bool) -> Run {
     context.update(gpui_base::TextSelection::clear);
     settle(&mut context);
     frames.push(digest(&mut context));
-    let replayed = context.update(|window, _| window.raster_stats().replayed);
+    let stats = context.update(|window, _| window.raster_stats());
     let tree = context
         .update(|_, cx| chat.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree))
         .unwrap_or_default();
     let probe = tree.lines().find(|line| line.contains("clicked=")).unwrap_or_default().trim().to_owned();
     super::force(None);
+    super::force_scroll(None);
     crate::ram_cache::force(None);
-    Run { frames, probe, selected, replayed }
+    Run { frames, probe, selected, replayed: stats.replayed, views: stats.views }
 }
 
-#[gpui::test]
-fn replayed_rows_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
-    let live = run(cx, false);
-    let replayed = run(cx, true);
-    println!("\n[raster-cache] rows replayed: {}, frames compared: {}\n", replayed.replayed, replayed.frames.len());
-    assert_eq!(live.replayed, 0);
-    assert!(replayed.replayed > 0, "no row was replayed");
+/// Where the scrollbar thumb sits, in device pixels: a replay moves it by
+/// the scroll, while a live frame also resizes it to rows measured meanwhile.
+const THUMB_X: f32 = 3800.;
+
+/// Whether two digest lines name the same thing within half a device pixel,
+/// or a device pixel for the scrollbar thumb.
+fn close(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<_>, Vec<_>) = (a.split(' ').collect(), b.split(' ').collect());
+    let thumb = a.first() == Some(&"Quad") && a.get(1).and_then(|x| x.parse::<f32>().ok()).is_some_and(|x| x >= THUMB_X);
+    let tolerance = if thumb { 2. } else { 0.5 };
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(a, b)| match (a.parse::<f32>(), b.parse::<f32>()) {
+            (Ok(a), Ok(b)) => (a - b).abs() <= tolerance,
+            _ => a == b,
+        })
+}
+
+fn assert_like(live: &Run, replayed: &Run) {
     assert_eq!(live.frames.len(), replayed.frames.len());
     for (index, (live, replayed)) in live.frames.iter().zip(&replayed.frames).enumerate() {
-        if live != replayed {
-            let only_live: Vec<_> = live.iter().filter(|line| !replayed.contains(line)).take(6).collect();
-            let only_replayed: Vec<_> = replayed.iter().filter(|line| !live.contains(line)).take(6).collect();
+        let only_live: Vec<_> = live.iter().filter(|line| !replayed.iter().any(|other| close(line, other))).take(6).collect();
+        let only_replayed: Vec<_> = replayed.iter().filter(|line| !live.iter().any(|other| close(line, other))).take(6).collect();
+        if live.len() != replayed.len() || !only_live.is_empty() || !only_replayed.is_empty() {
             panic!("frame {index} differs: {} vs {} lines\nlive only: {only_live:#?}\nreplayed only: {only_replayed:#?}", live.len(), replayed.len());
         }
     }
@@ -153,4 +167,25 @@ fn replayed_rows_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
     assert_eq!(replayed.probe, live.probe);
     assert!(live.selected.contains("Answer"), "nothing selected: {:?}", live.selected);
     assert_eq!(replayed.selected, live.selected);
+}
+
+#[gpui::test]
+fn replayed_rows_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
+    let live = run(cx, false, false);
+    let replayed = run(cx, true, false);
+    println!("\n[raster-cache] rows replayed: {}, frames compared: {}\n", replayed.replayed, replayed.frames.len());
+    assert_eq!(live.replayed, 0);
+    assert!(replayed.replayed > 0, "no row was replayed");
+    assert_eq!(replayed.views, 0);
+    assert_like(&live, &replayed);
+}
+
+#[gpui::test]
+fn replayed_views_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
+    let live = run(cx, false, true);
+    let replayed = run(cx, true, true);
+    println!("\n[raster-cache] views replayed: {}, rows: {}, frames compared: {}\n", replayed.views, replayed.replayed, replayed.frames.len());
+    assert_eq!(live.views, 0);
+    assert!(replayed.views > 0, "no view was replayed");
+    assert_like(&live, &replayed);
 }
