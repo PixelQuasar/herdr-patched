@@ -73,6 +73,10 @@ mod prompts;
 // HERDR: RAM-CACHE: keep element states of subtrees skipped for a frame.
 mod herdr_ram_cache;
 pub use herdr_ram_cache::{KeptElementStates, SavedElementIds};
+// HERDR: RASTER-CACHE: replay a subtree drawn in the frame before at another origin.
+mod herdr_raster_cache;
+pub use herdr_raster_cache::RasterStats;
+pub(crate) use herdr_raster_cache::notified as raster_notified;
 
 pub use a11y::A11ySubtreeBuilder;
 use native_view::NativeViewState;
@@ -3912,6 +3916,7 @@ impl Window {
         if self.platform_window.prepare_frame() {
             self.refresh();
         }
+        herdr_raster_cache::frame_started(self); // HERDR: RASTER-CACHE:
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -4561,6 +4566,7 @@ impl Window {
     }
 
     pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
+        herdr_raster_cache::reused_prepaint(self, &range, &self.prepaint_index()); // HERDR: RASTER-CACHE:
         self.next_frame.hitboxes.extend(
             self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                 .iter()
@@ -4628,6 +4634,7 @@ impl Window {
     }
 
     pub(crate) fn reuse_paint(&mut self, range: Range<PaintIndex>) {
+        herdr_raster_cache::reused_paint(self, &range, &self.paint_index()); // HERDR: RASTER-CACHE:
         // Cached elements still exist in the frame even when their paint methods don't run.
         #[cfg(any(test, feature = "test-support"))]
         for (selector, bounds) in &self.rendered_frame.debug_bounds_records
@@ -6344,6 +6351,7 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        herdr_raster_cache::before_event(self, &event, cx); // HERDR: RASTER-CACHE:
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
