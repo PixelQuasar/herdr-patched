@@ -795,6 +795,7 @@ fn materialize_node(
     let (mut refinement, behavior, states, motions, slot_specs) = resolve_ops(arena, node);
     let motion_identity = motion_element_id(id, behavior.key.clone(), &component);
     apply_motion(motion_identity, &motions, &mut refinement, window, cx);
+    let (flipbook, behavior) = crate::anim_scene::take_flipbook(behavior, |b| &mut b.frames); // ANIM-REDRAW:
     let frame_text = apply_loops(&behavior, &mut refinement, window, cx);
     // HERDR: for hosted spinners (see `Spin`).
     let _fade = Fade::enter(&refinement, &states);
@@ -831,6 +832,7 @@ fn materialize_node(
             .map(|child| materialize_node(runtime, snapshot, arena, *child, inherited, window, cx))
             .collect()
     };
+    let children = crate::anim_scene::or_flipbook(flipbook, children); // ANIM-REDRAW:
 
     // A slot's element is built here, beside the children, so it inherits the
     // same text color: where the component chooses to put it is the component's
@@ -1777,6 +1779,7 @@ fn materialize_media_component(
             // still wins and an icon in a dark button comes out light.
             warn_unhonoured_a11y(&behavior, "svg", &[]);
             let path = crate::AppAssets::cache_key(&path);
+            if let Some(image) = crate::anim_scene::spin_svg(behavior.spin, &path, &refinement, inherited) { return image; } // ANIM-REDRAW:
             // HERDR: `spin`.
             if let Some(ms) = behavior.spin
                 && HOSTED.with(|h| h.get())
