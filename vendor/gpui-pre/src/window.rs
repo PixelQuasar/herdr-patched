@@ -5475,6 +5475,7 @@ impl Window {
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
         let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+        let subpixel_rendering = subpixel_rendering && !crate::herdr_anim_redraw::glyph::active(); // HERDR: ANIM-REDRAW:
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {
             font_id,
@@ -5514,7 +5515,7 @@ impl Window {
                     transformation: TransformationMatrix::unit(),
                 });
             } else {
-                self.next_frame.scene.insert_primitive(MonochromeSprite {
+                crate::herdr_anim_redraw::glyph::insert(&mut self.next_frame.scene, MonochromeSprite { // HERDR: ANIM-REDRAW:
                     order: 0,
                     animation: SpriteAnimationId::NONE,
                     bounds,
@@ -8409,6 +8410,7 @@ impl AnyWindowHandle {
             }
         }
 
+        self.update(cx, |_, window, cx| crate::herdr_anim_redraw::glyph::pose_for_capture(window, cx))?; // HERDR: ANIM-REDRAW:
         self.update(cx, |_, window, _| {
             if window.invalidator.is_dirty()
                 || !window.dirty_views.is_empty()

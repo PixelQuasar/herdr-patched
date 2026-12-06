@@ -352,6 +352,8 @@ pub enum Easing {
     /// Unlike the other easings it ends where it started, so the value
     /// reaches `to` at the first beat and is back at `from` by the end.
     Heartbeat,
+    /// HERDR: ANIM-REDRAW: `to` during part `.0` of `.1` equal parts of a pass, else `from`.
+    Slot(u16, u16),
 }
 
 impl Easing {
@@ -362,6 +364,7 @@ impl Easing {
             Easing::EaseInOut => ease_in_out(delta),
             Easing::EaseOutQuint => ease_out_quint()(delta),
             Easing::Heartbeat => heartbeat(delta),
+            Easing::Slot(index, count) => crate::herdr_anim_redraw::glyph::slot(delta, index, count), // HERDR: ANIM-REDRAW:
         }
     }
 }
