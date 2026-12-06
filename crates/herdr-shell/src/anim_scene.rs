@@ -40,16 +40,55 @@ fn parse_switch(value: Option<&str>) -> (bool, bool) {
 /// How often a spinner's pose changes, as `spin` always stepped.
 const SPIN_FPS: f32 = 10.0;
 
+/// `spin(ms, { scale, fps })`: the scene path only; the older paths ignore it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpinOptions {
+    /// Drawn this many times the laid-out size, rasterized at the laid-out size.
+    pub scale: f32,
+    pub fps: f32,
+}
+
+impl SpinOptions {
+    /// The bridged `[scale, fps]` the prelude checked; `None` out of range.
+    pub(crate) fn parse(args: &[crate::value::Bridged]) -> Option<Self> {
+        let [crate::value::Bridged::Number(scale), crate::value::Bridged::Number(fps)] = args else {
+            return None;
+        };
+        (*scale > 0. && *scale <= 64. && (1. ..=120.).contains(fps)).then(|| Self { scale: *scale as f32, fps: *fps as f32 })
+    }
+}
+
+/// Wraps the prelude's `spin` to also take `{ scale, fps }`, checked here once.
+pub(crate) const SPIN_OPTIONS_JS: &str = r#"
+globalThis.__herdrSpinOptions = (spin) => function (ms, options) {
+  spin.call(this, ms);
+  if (options == null) return this;
+  const scale = options.scale ?? 1;
+  const fps = options.fps ?? 10;
+  if (!(scale > 0 && scale <= 64)) throw new RangeError("spin scale must be above 0 and at most 64");
+  if (!(fps >= 1 && fps <= 120)) throw new RangeError("spin fps must be from 1 to 120");
+  __apply(this.__id, "spin", [Math.max(100, ms ?? 1000), scale, fps]);
+  return this;
+};
+"#;
+
 /// A turn every `ms`, for an svg's `with_timed_transformation`.
-fn spin(ms: f64) -> TimedTransformation {
-    TimedTransformation::rotation(Duration::from_secs_f64(ms / 1000.0), Transformation::default())
-        .with_max_fps(SPIN_FPS)
+fn spin(ms: f64, options: Option<SpinOptions>) -> TimedTransformation {
+    let SpinOptions { scale, fps } = options.unwrap_or(SpinOptions { scale: 1., fps: SPIN_FPS });
+    TimedTransformation::rotation(Duration::from_secs_f64(ms / 1000.0), Transformation::scale(gpui::size(scale, scale)))
+        .with_max_fps(fps)
 }
 
 /// The svg at `path` turned by the scene when it `spin`s.
-pub(crate) fn spin_svg(spin_ms: Option<f64>, path: &SharedString, refinement: &StyleRefinement, color: Hsla) -> Option<AnyElement> {
+pub(crate) fn spin_svg(
+    spin_ms: Option<f64>,
+    options: Option<SpinOptions>,
+    path: &SharedString,
+    refinement: &StyleRefinement,
+    color: Hsla,
+) -> Option<AnyElement> {
     let ms = spin_ms.filter(|_| enabled(Kind::Spin))?;
-    let mut image = gpui::svg().path(path.clone()).with_timed_transformation(spin(ms));
+    let mut image = gpui::svg().path(path.clone()).with_timed_transformation(spin(ms, options));
     image.style().refine(refinement);
     image.style().text.color = Some(color);
     Some(image.into_any_element())
@@ -197,6 +236,15 @@ mod tests {
     fn text_spinners_flip_in_the_scene() {
         let braille: Vec<String> = ["⠋", "⠙", "⠹"].map(String::from).to_vec();
         assert_eq!(flipbook(&braille, 90.).is_some(), enabled(Kind::Frames));
+    }
+
+    #[test]
+    fn spin_options_take_only_what_the_prelude_allows() {
+        use crate::value::Bridged::Number;
+        assert_eq!(SpinOptions::parse(&[Number(25.), Number(10.)]), Some(SpinOptions { scale: 25., fps: 10. }));
+        assert_eq!(SpinOptions::parse(&[Number(0.), Number(10.)]), None);
+        assert_eq!(SpinOptions::parse(&[Number(2.), Number(0.5)]), None);
+        assert_eq!(SpinOptions::parse(&[]), None);
     }
 
     #[test]

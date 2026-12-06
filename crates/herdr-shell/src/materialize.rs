@@ -313,6 +313,7 @@ struct Behavior {
     loops: SmallVec<[Loop; 1]>,
     /// HERDR: `spin(ms)`: an svg turning once every `ms`.
     spin: Option<f64>,
+    spin_options: Option<crate::anim_scene::SpinOptions>, // ANIM-REDRAW:
     disabled: bool,
     selectable: Option<bool>,
     text_scrollable: Option<bool>,
@@ -1779,7 +1780,7 @@ fn materialize_media_component(
             // still wins and an icon in a dark button comes out light.
             warn_unhonoured_a11y(&behavior, "svg", &[]);
             let path = crate::AppAssets::cache_key(&path);
-            if let Some(image) = crate::anim_scene::spin_svg(behavior.spin, &path, &refinement, inherited) { return image; } // ANIM-REDRAW:
+            if let Some(image) = crate::anim_scene::spin_svg(behavior.spin, behavior.spin_options, &path, &refinement, inherited) { return image; } // ANIM-REDRAW:
             // HERDR: `spin`.
             if let Some(ms) = behavior.spin
                 && HOSTED.with(|h| h.get())
@@ -3106,6 +3107,7 @@ pub(in crate::materialize) fn resolve_ops(
                     );
                 }
             }
+            SpecOp::Method("spin", args) if args.len() == 3 => behavior.spin_options = crate::anim_scene::SpinOptions::parse(&args[1..]), // ANIM-REDRAW:
             SpecOp::Method("spin", args) => {
                 if let [Bridged::Number(ms)] = args.as_slice() {
                     behavior.spin = Some(ms.max(100.0));
