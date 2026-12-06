@@ -18,6 +18,10 @@
 //! inherited text style on every frame; a row whose real height turns out to
 //! differ is remeasured and the view is drawn again. While text is selected
 //! every row is drawn, so a selection can reach rows scrolled out of view.
+//!
+//! A row that is itself a column gets the same treatment one level down, so a
+//! long block that changes as a whole (a reply streaming under the last
+//! message) still skips the parts of it that are off screen.
 
 use std::{
     cell::RefCell,
@@ -71,10 +75,8 @@ pub(crate) fn children(
         forget();
         return None;
     }
-    if !column_scroll(component, refinement, scroll_y, scroll_x) {
-        return None;
-    }
-    rows(runtime, snapshot, arena, id, inherited, materialize, window, cx)
+    let level = column_scroll(id, component, refinement, scroll_y, scroll_x)?;
+    rows(runtime, snapshot, arena, id, level, inherited, materialize, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -83,6 +85,7 @@ fn rows(
     snapshot: Option<&RenderSnapshot>,
     arena: &SpecArena,
     id: SpecId,
+    level: Level,
     inherited: gpui::Hsla,
     materialize: Materialize,
     window: &mut Window,
@@ -98,12 +101,16 @@ fn rows(
         return None;
     }
     let view = window.current_view();
-    let place = MEMO.with_borrow_mut(|memo| memo.for_view(view, snapshot).ordinal(id));
+    let place = match level {
+        Level::Scroll => MEMO.with_borrow_mut(|memo| memo.for_view(view, snapshot).ordinal(id)),
+        Level::Row(place) => place,
+    };
     let keys = row_keys(view, snapshot, container, place);
     let mut rows = Vec::with_capacity(children.len());
-    for (child, key) in children.iter().zip(keys) {
+    for (index, (child, key)) in children.iter().zip(keys).enumerate() {
+        let level = level.child(place, index);
         let Some(key) = key else {
-            rows.push(materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx));
+            rows.push(level.within(*child, || materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx)));
             continue;
         };
         let size = STORE.with_borrow_mut(|store| store.size(key));
@@ -119,7 +126,9 @@ fn rows(
                     outer(arena, child),
                     Box::new(move |window, cx| {
                         window.with_saved_element_ids(&ids, |window| {
-                            materialize(&runtime, Some(&snapshot), snapshot.arena(), child, inherited, window, cx)
+                            level.within(child, || {
+                                materialize(&runtime, Some(&snapshot), snapshot.arena(), child, inherited, window, cx)
+                            })
                         })
                     }),
                 )
@@ -127,7 +136,8 @@ fn rows(
             None => {
                 super::trace(|trace| trace.rows_eager += 1);
                 let mark = window.element_states_mark();
-                let element = materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx);
+                let element =
+                    level.within(*child, || materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx));
                 let mut row = Row::eager(key, element);
                 row.states.extend_since(window, mark);
                 row
@@ -184,22 +194,71 @@ pub(crate) fn skipped() -> u64 {
     SKIPPED.with(std::cell::Cell::get)
 }
 
-/// Whether a node is a vertical scroll area that stacks its children in a column.
-fn column_scroll(component: &Component, refinement: &gpui::StyleRefinement, scroll_y: bool, scroll_x: bool) -> bool {
-    if !scroll_y || scroll_x {
-        return false;
+/// Where a column whose children may be drawn lazily sits.
+#[derive(Clone, Copy)]
+enum Level {
+    /// A vertical scroll area.
+    Scroll,
+    /// A row of such a scroll area, with where that row is.
+    Row(u64),
+}
+
+/// How a child of a lazy column is materialized: as a possible row column, or not.
+#[derive(Clone, Copy)]
+struct Within(Option<u64>);
+
+impl Level {
+    fn child(self, place: u64, index: usize) -> Within {
+        match self {
+            Level::Scroll => {
+                let mut hasher = std::hash::DefaultHasher::new();
+                (place, index).hash(&mut hasher);
+                Within(Some(hasher.finish()))
+            }
+            Level::Row(_) => Within(None),
+        }
     }
+}
+
+impl Within {
+    fn within<R>(self, child: SpecId, f: impl FnOnce() -> R) -> R {
+        let previous = ROW_ROOT.with(|cell| cell.replace(self.0.map(|place| (child, place))));
+        let result = f();
+        ROW_ROOT.with(|cell| cell.set(previous));
+        result
+    }
+}
+
+/// Whether a node stacks its children in a column that may draw them lazily:
+/// a vertical scroll area, or a row of one.
+fn column_scroll(
+    id: SpecId,
+    component: &Component,
+    refinement: &gpui::StyleRefinement,
+    scroll_y: bool,
+    scroll_x: bool,
+) -> Option<Level> {
+    let row = ROW_ROOT.with(|cell| cell.get()).filter(|(root, _)| *root == id).map(|(_, place)| place);
+    if row.is_some() {
+        ROW_ROOT.with(|cell| cell.set(None));
+    }
+    let level = match (scroll_y, scroll_x, row) {
+        (true, false, _) => Level::Scroll,
+        (false, false, Some(place)) if super::nested_enabled() => Level::Row(place),
+        _ => return None,
+    };
     let (display, direction) = match component {
         Component::VFlex => (gpui::Display::Flex, gpui::FlexDirection::Column),
         Component::HFlex => (gpui::Display::Flex, gpui::FlexDirection::Row),
         Component::Div => (gpui::Display::Block, gpui::FlexDirection::Row),
-        _ => return false,
+        _ => return None,
     };
-    match refinement.display.unwrap_or(display) {
+    let column = match refinement.display.unwrap_or(display) {
         gpui::Display::Block => true,
         gpui::Display::Flex => refinement.flex_direction.unwrap_or(direction) == gpui::FlexDirection::Column,
         _ => false,
-    }
+    };
+    column.then_some(level)
 }
 
 /// One key per child: its content, its rank among identical siblings, and
@@ -504,6 +563,7 @@ impl Store {
 
 thread_local! {
     static SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ROW_ROOT: std::cell::Cell<Option<(SpecId, u64)>> = const { std::cell::Cell::new(None) };
     static STORE: RefCell<Store> = RefCell::new(Store::default());
     static MEMO: RefCell<Memo> = RefCell::new(Memo::default());
 }
