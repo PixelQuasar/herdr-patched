@@ -4,6 +4,8 @@
 //!
 //! - `HERDR_RAM_CACHE=0` turns all of them off.
 //! - `HERDR_RAM_CACHE_OFFSCREEN=0` turns off lazy off-screen scroll rows.
+//! - `HERDR_RAM_CACHE_NESTED=0` keeps them to the scroll area's own rows, not
+//!   the parts of a row that is itself a column.
 //! - `HERDR_RAM_CACHE_MB` caps the memory they may hold (default 256).
 //! - `HERDR_RAM_CACHE_FILE=<path>` holds `0` or `1`, reread once a second, to
 //!   flip them in a running process for A/B measurements.
@@ -12,6 +14,8 @@
 pub(crate) mod offscreen;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod nested_tests;
 
 use std::{
     cell::{Cell, RefCell},
@@ -21,6 +25,7 @@ use std::{
 struct Config {
     all: bool,
     offscreen: bool,
+    nested: bool,
     budget_bytes: usize,
     file: Option<String>,
     trace: bool,
@@ -42,6 +47,7 @@ impl Config {
         Self {
             all: env_flag("HERDR_RAM_CACHE", true),
             offscreen: env_flag("HERDR_RAM_CACHE_OFFSCREEN", true),
+            nested: env_flag("HERDR_RAM_CACHE_NESTED", true),
             budget_bytes: megabytes.saturating_mul(1024 * 1024),
             file: std::env::var("HERDR_RAM_CACHE_FILE").ok().filter(|path| !path.is_empty()),
             trace: env_flag("HERDR_RAM_CACHE_TRACE", false),
@@ -54,6 +60,7 @@ thread_local! {
     static FILE_SWITCH: Cell<(Option<Instant>, bool)> = const { Cell::new((None, true)) };
     static TRACE: RefCell<Trace> = RefCell::new(Trace::default());
     static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
+    static FORCED_NESTED: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 /// Overrides the environment for this thread's caches.
@@ -85,6 +92,17 @@ pub(crate) fn offscreen_enabled() -> bool {
         return on;
     }
     CONFIG.with(|config| config.all && config.offscreen) && file_switch()
+}
+
+/// Overrides `HERDR_RAM_CACHE_NESTED` for this thread.
+#[cfg(test)]
+pub(crate) fn force_nested(on: Option<bool>) {
+    FORCED_NESTED.with(|forced| forced.set(on));
+}
+
+/// Whether the parts of a scroll row that is a column are lazy too.
+pub(crate) fn nested_enabled() -> bool {
+    FORCED_NESTED.with(Cell::get).unwrap_or_else(|| CONFIG.with(|config| config.nested))
 }
 
 /// The byte budget each cache keeps under.
