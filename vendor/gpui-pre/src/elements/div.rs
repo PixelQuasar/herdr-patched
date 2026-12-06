@@ -2502,7 +2502,7 @@ impl Interactivity {
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
                             let result = window.with_element_opacity(style.opacity, |window| {
-                                f(&style, scroll_offset, hitbox, window, cx)
+                                crate::window::raster_scroll::area(window, self.scroll_offset.as_ref(), |window| f(&style, scroll_offset, hitbox, window, cx)) // HERDR: RASTER-CACHE:
                             });
                             (result, element_state)
                         },
@@ -2606,6 +2606,7 @@ impl Interactivity {
                 scroll_handle_state.max_offset = scroll_max;
                 scroll_handle_state.bounds = bounds;
             }
+            crate::window::raster_scroll::clamped(window, scroll_max); // HERDR: RASTER-CACHE:
 
             *scroll_offset
         } else {
@@ -2729,7 +2730,7 @@ impl Interactivity {
                                             }
                                         }
 
-                                        f(&style, window, cx);
+                                        crate::window::raster_scroll::area_paint(window, self.scroll_offset.as_ref(), |window| f(&style, window, cx)); // HERDR: RASTER-CACHE:
 
                                         if let Some(_hitbox) = hitbox {
                                             #[cfg(any(feature = "inspector", debug_assertions))]
@@ -3503,7 +3504,7 @@ impl Interactivity {
                     }
                     scroll_offset.y += delta_y;
                     scroll_offset.x += delta_x;
-                    if *scroll_offset != old_scroll_offset {
+                    if *scroll_offset != old_scroll_offset && !crate::window::raster_scroll::scrolled(window, current_view, &scroll_offset) { // HERDR: RASTER-CACHE:
                         cx.notify(current_view);
                     }
                 }

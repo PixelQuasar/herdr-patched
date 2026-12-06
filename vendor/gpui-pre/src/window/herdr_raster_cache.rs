@@ -15,6 +15,11 @@
 //! without one. Then the views that replayed draw again, live. A subtree that used an entity notified since,
 //! asked for a frame, deferred a draw, took text input or painted a path,
 //! surface, native view or animated sprite never replays.
+//!
+//! [`scroll`] goes one step further: a view whose scroll areas moved, and
+//! nothing else, draws its frame before with those subtrees moved.
+
+pub(crate) mod scroll;
 
 use std::{
     cell::RefCell,
@@ -57,6 +62,7 @@ struct Drawn {
     origin: Point<Pixels>,
     prepaint: Range<PrepaintStateIndex>,
     paint: Option<Range<PaintIndex>>,
+    area: Option<usize>,
 }
 
 #[derive(Default)]
@@ -78,6 +84,7 @@ struct Cache {
     moved_at: Option<Instant>,
     settling: HashSet<EntityId>,
     stats: Stats,
+    scroll: scroll::State,
 }
 
 /// What the cache did, for a host's trace.
@@ -93,6 +100,8 @@ pub struct RasterStats {
     pub entries: usize,
     /// Paint operations kept now.
     pub operations: usize,
+    /// Views drawn from their frame before with moved scroll areas.
+    pub views: u64,
 }
 
 type Stats = RasterStats;
@@ -153,7 +162,24 @@ pub(crate) fn reused_prepaint(window: &Window, old: &Range<PrepaintStateIndex>, 
             drawn.prepaint = shift(&r.start)..shift(&r.end);
             drawn.moved = Some(frame);
         }
+        scroll::reused_prepaint(cache, old, new);
     });
+}
+
+fn shifted_paint(index: &PaintIndex, old: &Range<PaintIndex>, new: &PaintIndex) -> PaintIndex {
+    PaintIndex {
+        scene_index: index.scene_index - old.start.scene_index + new.scene_index,
+        #[cfg(any(test, feature = "test-support"))]
+        debug_bounds_index: index.debug_bounds_index - old.start.debug_bounds_index + new.debug_bounds_index,
+        mouse_listeners_index: index.mouse_listeners_index - old.start.mouse_listeners_index + new.mouse_listeners_index,
+        mouse_observers_index: index.mouse_observers_index - old.start.mouse_observers_index + new.mouse_observers_index,
+        input_handlers_index: index.input_handlers_index - old.start.input_handlers_index + new.input_handlers_index,
+        cursor_styles_index: index.cursor_styles_index - old.start.cursor_styles_index + new.cursor_styles_index,
+        accessed_element_states_index: index.accessed_element_states_index - old.start.accessed_element_states_index
+            + new.accessed_element_states_index,
+        tab_handle_index: index.tab_handle_index - old.start.tab_handle_index + new.tab_handle_index,
+        line_layout_index: Default::default(),
+    }
 }
 
 /// The paint half of [`reused_prepaint`].
@@ -181,20 +207,7 @@ pub(crate) fn reused_paint(window: &Window, old: &Range<PaintIndex>, new: &Paint
             if !inside {
                 continue;
             }
-            let shift = |index: &PaintIndex| PaintIndex {
-                scene_index: 0,
-                #[cfg(any(test, feature = "test-support"))]
-                debug_bounds_index: 0,
-                mouse_listeners_index: index.mouse_listeners_index - old.start.mouse_listeners_index + new.mouse_listeners_index,
-                mouse_observers_index: index.mouse_observers_index - old.start.mouse_observers_index + new.mouse_observers_index,
-                input_handlers_index: index.input_handlers_index - old.start.input_handlers_index + new.input_handlers_index,
-                cursor_styles_index: index.cursor_styles_index - old.start.cursor_styles_index + new.cursor_styles_index,
-                accessed_element_states_index: index.accessed_element_states_index - old.start.accessed_element_states_index
-                    + new.accessed_element_states_index,
-                tab_handle_index: index.tab_handle_index - old.start.tab_handle_index + new.tab_handle_index,
-                line_layout_index: Default::default(),
-            };
-            drawn.paint = Some(shift(&r.start)..shift(&r.end));
+            drawn.paint = Some(shifted_paint(&r.start, old, new)..shifted_paint(&r.end, old, new));
             drawn.frame = frame;
             if drawn.replayed {
                 replayed = true;
@@ -203,6 +216,7 @@ pub(crate) fn reused_paint(window: &Window, old: &Range<PaintIndex>, new: &Paint
         if replayed {
             cache.replayed_in = Some(frame);
         }
+        scroll::reused_paint(cache, old, new);
     });
 }
 
@@ -239,6 +253,7 @@ pub(crate) fn frame_started(window: &Window) {
         cache.notified_before = std::mem::take(&mut cache.notified);
         cache.notified_before.extend(notified);
         cache.seen.clear();
+        cache.scroll.frame_started(frame);
         cache.entries.retain(|_, entry| {
             entry.pending = None;
             entry.replaying = None;
@@ -448,7 +463,8 @@ impl Window {
                 && let Some(drawn) = entry.drawn.take()
             {
                 entry.replaying = drawn.paint;
-                entry.drawn = Some(Drawn { frame, moved: None, replayed: true, origin: bounds.origin, prepaint: start..end, paint: None });
+                let area = cache.scroll.current_area();
+                entry.drawn = Some(Drawn { frame, moved: None, replayed: true, origin: bounds.origin, prepaint: start..end, paint: None, area });
             }
         });
         self.raster_settle_later(moving, cx);
@@ -595,9 +611,10 @@ impl Window {
         };
         with_cache(window, |cache| {
             let frame = cache.frame;
+            let area = cache.scroll.current_area();
             let entry = cache.entries.entry(key).or_default();
+            entry.drawn = Some(Drawn { frame, moved: None, replayed: false, origin: bounds.origin, prepaint: start..end, paint: None, area });
             entry.captured = None;
-            entry.drawn = Some(Drawn { frame, moved: None, replayed: false, origin: bounds.origin, prepaint: start..end, paint: None });
             entry.pending = Some(pending);
         });
         result
@@ -655,6 +672,7 @@ impl Window {
     pub fn raster_stats(&self) -> RasterStats {
         with_cache(self.handle.window_id(), |cache| {
             let mut stats = std::mem::take(&mut cache.stats);
+            stats.views = std::mem::take(&mut cache.scroll.views);
             stats.entries = cache.entries.len();
             stats.operations = cache
                 .entries

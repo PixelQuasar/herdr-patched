@@ -548,10 +548,11 @@ fn prepaint_view(
                     && element_state.cache_key.opacity.to_bits() == opacity.to_bits()
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
+                    && crate::window::raster_scroll::view_reusable(window, entity_id, &element_state.prepaint_range, &element_state.paint_range) // HERDR: RASTER-CACHE:
                 {
                     crate::herdr_anim_redraw::trace::view(false); // HERDR: ANIM-REDRAW:
                     let prepaint_start = window.prepaint_index();
-                    window.reuse_prepaint(element_state.prepaint_range.clone());
+                    crate::window::raster_scroll::reuse_view_prepaint(window, entity_id, element_state.prepaint_range.clone(), cx); // HERDR: RASTER-CACHE:
                     cx.entities
                         .extend_accessed(element_state.accessed_entities.iter().copied());
                     let prepaint_end = window.prepaint_index();
@@ -638,7 +639,7 @@ fn paint_view(
                         window.refreshing = refreshing;
                         element_state.cache_key.opacity = opacity;
                     } else {
-                        window.reuse_paint(element_state.paint_range.clone());
+                        crate::window::raster_scroll::reuse_view_paint(window, entity_id, element_state.paint_range.clone()); // HERDR: RASTER-CACHE:
                         if element_state.cache_key.opacity.to_bits() != opacity.to_bits() {
                             window.request_animation_frame();
                         }
