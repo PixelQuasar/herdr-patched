@@ -3904,6 +3904,7 @@ impl Window {
         // Set up the per-App arena for element allocation during this draw.
         // This ensures that multiple test Apps have isolated arenas.
         let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+        let anim_at = crate::herdr_anim_redraw::trace::start(); // HERDR: ANIM-REDRAW:
 
         if self.platform_window.prepare_frame() {
             self.refresh();
@@ -4118,6 +4119,7 @@ impl Window {
             self.debug_frame_overlay.record_frame(draw_duration);
         }
 
+        crate::herdr_anim_redraw::trace::record(crate::herdr_anim_redraw::trace::Step::Draw, anim_at); // HERDR: ANIM-REDRAW:
         // Exit the scope to obtain the arena-clear token this draw owes; the
         // scope's teardown itself happens in `ElementArenaScope::drop`.
         arena_scope.exit(&cx.element_arena)
@@ -4149,7 +4151,9 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
+        let anim_at = crate::herdr_anim_redraw::trace::start(); // HERDR: ANIM-REDRAW:
         self.platform_window.draw(&self.rendered_frame.scene);
+        crate::herdr_anim_redraw::trace::presented(anim_at, self.rendered_frame.scene.len()); // HERDR: ANIM-REDRAW:
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -4242,6 +4246,7 @@ impl Window {
         let scale_factor = self.scale_factor();
         #[cfg(feature = "profiler")]
         let request_layout_start = Instant::now();
+        let anim_at = crate::herdr_anim_redraw::trace::start(); // HERDR: ANIM-REDRAW:
         let mut root_element = self.root.as_ref().unwrap().clone().into_any_element();
         let root_layout_id = root_element.request_layout(self, cx);
         #[cfg(feature = "profiler")]
@@ -4250,6 +4255,7 @@ impl Window {
             .as_mut()
             .unwrap()
             .stretch_auto_size_to_fill(root_layout_id, root_size, scale_factor);
+        let anim_at = crate::herdr_anim_redraw::trace::next(crate::herdr_anim_redraw::trace::Step::Layout, anim_at); // HERDR: ANIM-REDRAW:
         root_element.prepaint_as_root(Point::default(), root_size.into(), self, cx);
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -4285,6 +4291,7 @@ impl Window {
         // Now actually paint the elements.
         #[cfg(feature = "profiler")]
         let paint_start = Instant::now();
+        let anim_at = crate::herdr_anim_redraw::trace::next(crate::herdr_anim_redraw::trace::Step::Prepaint, anim_at); // HERDR: ANIM-REDRAW:
         self.invalidator.set_phase(DrawPhase::Paint);
         root_element.paint(self, cx);
 
@@ -4303,6 +4310,7 @@ impl Window {
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         self.paint_inspector_hitbox(cx);
+        crate::herdr_anim_redraw::trace::record(crate::herdr_anim_redraw::trace::Step::Paint, anim_at); // HERDR: ANIM-REDRAW:
 
         #[cfg(feature = "profiler")]
         self.window_profiler

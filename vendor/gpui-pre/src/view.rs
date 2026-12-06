@@ -549,6 +549,7 @@ fn prepaint_view(
                     && !window.dirty_views.contains(&entity_id)
                     && !window.refreshing
                 {
+                    crate::herdr_anim_redraw::trace::view(false); // HERDR: ANIM-REDRAW:
                     let prepaint_start = window.prepaint_index();
                     window.reuse_prepaint(element_state.prepaint_range.clone());
                     cx.entities
@@ -559,6 +560,7 @@ fn prepaint_view(
                     return (None, element_state);
                 }
 
+                crate::herdr_anim_redraw::trace::view(true); // HERDR: ANIM-REDRAW:
                 let refreshing = mem::replace(&mut window.refreshing, true);
                 let prepaint_start = window.prepaint_index();
                 let (element, accessed_entities) = cx.detect_accessed_entities(|cx| {

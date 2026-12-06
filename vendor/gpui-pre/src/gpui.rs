@@ -24,6 +24,7 @@ pub mod colors;
 pub mod prelude;
 pub mod profiler;
 
+mod herdr_anim_redraw; // HERDR: ANIM-REDRAW:
 #[macro_use]
 mod action;
 mod app;
