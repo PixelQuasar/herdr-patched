@@ -81,6 +81,8 @@ pub(crate) mod path;
 pub mod plugin;
 pub mod policy;
 pub(crate) mod process;
+// HERDR: RAM-CACHE: bounded memory-for-CPU caches.
+pub(crate) mod ram_cache;
 pub mod root;
 pub(crate) mod runtime;
 pub(crate) mod scope;
