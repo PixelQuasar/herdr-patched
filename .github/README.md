@@ -1,13 +1,15 @@
 # herdr-patched
 
-Форк [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app) с патчами производительности для macOS.
-Ветка `master` — апстрим плюс серии патчей сверху. Файлы апстрима не переписываются: логика лежит в
-новых модулях, в существующем коде только короткие вставки с маркерами (`grep -rn "SCROLL-LATENCY:\|ANIM-REDRAW:\|RAM-CACHE:\|RASTER-CACHE:"`).
-Изменения в `vendor/` записаны в `vendor/PATCHES.md`.
+**English** | [Русский](README.ru.md)
 
-## Установка (macOS, Apple Silicon)
+A fork of [herdrdev/herdr-app](https://github.com/herdrdev/herdr-app) with performance patches for macOS.
+The `master` branch is upstream plus patch series on top. Upstream files are not rewritten: the logic lives in
+new modules, and existing code only gets short insertions with markers (`grep -rn "SCROLL-LATENCY:\|ANIM-REDRAW:\|RAM-CACHE:\|RASTER-CACHE:"`).
+Changes to `vendor/` are recorded in `vendor/PATCHES.md`.
 
-Нужны Xcode Command Line Tools, [rustup](https://rustup.rs) и Homebrew.
+## Installation (macOS, Apple Silicon)
+
+You need the Xcode Command Line Tools, [rustup](https://rustup.rs) and Homebrew.
 
 ```sh
 brew install zig@0.16
@@ -17,161 +19,158 @@ git submodule update --init --depth 1
 ZIG=/opt/homebrew/opt/zig@0.16/bin/zig scripts/install-macos
 ```
 
-Скрипт соберёт release-сборку, поставит её в `~/Applications/Herdr.app` и направит `~/.local/bin/herdr-app` на неё.
-Сборка идёт 10–20 минут. Закрой и снова открой Herdr: терминалы и сессии живут в `herdr-core` и переживают перезапуск.
-У официального Herdr тот же bundle id, поэтому держи запущенным только один из них.
-Самостоятельная сборка не обновляется сама, и автообновление её не перезапишет.
+The script builds a release build, installs it to `~/Applications/Herdr.app` and points `~/.local/bin/herdr-app` at it.
+The build takes 10–20 minutes. Quit and reopen Herdr: terminals and sessions live in `herdr-core` and survive the restart.
+The official Herdr has the same bundle id, so keep only one of them running.
+A self-built app does not update itself, and auto-update will not overwrite it.
 
-Обновить: `git pull && git submodule update` и снова `scripts/install-macos`.
+To update: `git pull && git submodule update`, then run `scripts/install-macos` again.
 
-## Что исправлено
+## What is fixed
 
-### 1. Отставание прокрутки (`SCROLL-LATENCY:`)
+### 1. Scroll lag (`SCROLL-LATENCY:`)
 
-**Проблема.** В полноэкранном режиме лента через несколько секунд прокрутки начинает отставать от
-трекпада и догоняет уже после остановки.
+**Problem.** In full screen, after a few seconds of scrolling the content starts lagging behind the
+trackpad and catches up only after you stop.
 
-**Причина.** В полном экране macOS медленнее возвращает кадровые буферы `CAMetalLayer`. Очередь из трёх
-буферов заполняется, и `nextDrawable` на каждом кадре блокирует главный поток почти до следующего vsync:
-23–33% главного потока против 0,8% в окне. События трекпада копятся в очереди, худшее ждало ~1 с.
+**Cause.** In full screen macOS returns `CAMetalLayer` drawables more slowly. The queue of three
+buffers fills up, and `nextDrawable` blocks the main thread almost until the next vsync on every frame:
+23–33% of the main thread versus 0.8% in a window. Trackpad events pile up in the queue; the worst waited ~1 s.
 
-**Исправление.** Если `nextDrawable` ждал дольше порога, следующий тик `CADisplayLink` пропускается.
-Буферы освобождаются, главный поток успевает обработать ввод, а следующий кадр показывает всё накопленное.
-В окне ожидание меньше 1 мс, и правка не срабатывает.
-Код: `vendor/gpui-pre-apple/src/herdr_scroll_latency/`.
+**Fix.** If `nextDrawable` waited longer than a threshold, the next `CADisplayLink` tick is skipped.
+Buffers get freed, the main thread catches up on input, and the next frame shows everything accumulated.
+In a window the wait is under 1 ms, so the fix never triggers.
+Code: `vendor/gpui-pre-apple/src/herdr_scroll_latency/`.
 
-| Переменная | Что делает |
+| Variable | What it does |
 | --- | --- |
-| `HERDR_FRAME_GATE_MS` | порог в мс, по умолчанию `2`; `0` выключает правку |
-| `HERDR_SCROLL_TRACE=1` | раз в секунду в stderr: задержка событий, время кадра, ожидание буфера |
+| `HERDR_FRAME_GATE_MS` | threshold in ms, default `2`; `0` disables the fix |
+| `HERDR_SCROLL_TRACE=1` | once a second to stderr: event latency, frame time, drawable wait |
 
-### 2. Анимации без перерисовки окна (`ANIM-REDRAW:`)
+### 2. Animations without redrawing the window (`ANIM-REDRAW:`)
 
-**Проблема.** Каждый шаг спиннера в моде (`.spin`, `.frames`) перерисовывал вид мода или всё окно целиком:
-сборка, раскладка, отрисовка. Менялось при этом 12×12 пикселей.
+**Problem.** Every step of a mod's spinner (`.spin`, `.frames`) redrew the mod's view or the whole window:
+build, layout, paint — all to change 12×12 pixels.
 
-**Исправление.** `.spin` и `.frames` с короткими кадрами (до 3 символов) кладутся в сцену gpui
-анимированными спрайтами. Перед каждым выводом кадра окно двигает их в готовой сцене, без пересборки вида.
-Для `svg` такой путь в gpui уже был, серия добавляет его для глифов.
-Код: `vendor/gpui-pre/src/herdr_anim_redraw/`, `crates/herdr-shell/src/anim_scene.rs`.
+**Fix.** `.spin` and `.frames` with short frames (up to 3 characters) are put into the gpui scene as
+animated sprites. Before each frame is presented, the window moves them in the finished scene without rebuilding the view.
+gpui already had this path for `svg`; the series adds it for glyphs.
+Code: `vendor/gpui-pre/src/herdr_anim_redraw/`, `crates/herdr-shell/src/anim_scene.rs`.
 
-| | До | После |
+| | Before | After |
 | --- | --- | --- |
-| CPU процесса, 7 агентов со спиннерами | 13,3% | 5,9% |
-| Главный поток на отрисовку и вывод | 9,8% | 2,8% |
-| Полных перерисовок в секунду | 33 | 10 |
-| 10 спиннеров `.frames` в тяжёлом виде | ~7% | ~0,2% |
+| Process CPU, 7 agents with spinners | 13.3% | 5.9% |
+| Main thread on draw and present | 9.8% | 2.8% |
+| Full redraws per second | 33 | 10 |
+| 10 `.frames` spinners in a heavy view | ~7% | ~0.2% |
 
-`.loop` и `.transition` (цвет, размер, сдвиг) по-прежнему перерисовывают вид.
+`.loop` and `.transition` (color, size, offset) still redraw the view.
 
-Кроме того, в API модов добавлен `.spin(ms, { scale, fps })`. SVG растеризуется маленьким и растягивается
-при выводе, частота шага задаётся. Так дёшево крутятся большие или многослойные картинки, например
-градиентная рамка поля ввода. Без опций `.spin` работает как раньше.
+The mod API also gets `.spin(ms, { scale, fps })`. The SVG is rasterized small and scaled up on
+present, and the step rate is configurable. This makes large or layered images cheap to spin, such as
+a gradient ring around the input box. Without options `.spin` works as before.
 
-| Переменная | Что делает |
+| Variable | What it does |
 | --- | --- |
-| `HERDR_ANIM_SCENE` | `0` — старое поведение, `spin` или `frames` — включить только одно |
-| `HERDR_ANIM_TRACE=1` | раз в секунду в stderr: число перерисовок и выводов кадра, цена фаз |
+| `HERDR_ANIM_SCENE` | `0` — old behavior; `spin` or `frames` — enable only one |
+| `HERDR_ANIM_TRACE=1` | once a second to stderr: redraws and presents, cost of each phase |
 
-### 3. Строки за экраном не перерисовываются (`RAM-CACHE:`)
+### 3. Off-screen rows are not redrawn (`RAM-CACHE:`)
 
-**Проблема.** При прокрутке и во время стрима ответа вид с областью прокрутки каждый кадр заново
-собирается, раскладывается и рисуется целиком, включая строки далеко за экраном. Встроенный кэш видов
-gpui тут не помогает: его ключ зависит от положения вида, а оно при прокрутке меняется каждый кадр.
+**Problem.** While scrolling and while a reply streams in, a view with a scroll area is rebuilt,
+laid out and painted in full every frame, including rows far off screen. gpui's built-in view cache
+does not help: its key depends on the view's position, which changes every frame while scrolling.
 
-**Исправление.** Ядро запоминает высоту каждой строки вертикальной области прокрутки. Строка за экраном
-с устоявшейся высотой занимает пустое место того же размера: её не собирают, не раскладывают и не рисуют,
-а состояние сохраняется. Тот же приём работает внутри строки-колонки, например в длинном ходе агента.
-Строки с полями ввода, анимациями, фокусом, картинками и вложенными видами не трогаются. Пока выделен
-текст, рисуются все строки. Тест сравнивает всё, что видит мод, с кэшем и без: прокрутку, размеры, клики,
-выделение и следование за низом.
-Код: `crates/herdr-shell/src/ram_cache/`, `vendor/gpui-pre/src/window/herdr_ram_cache.rs`.
+**Fix.** The core remembers the height of every row of a vertical scroll area. An off-screen row
+with a settled height becomes an empty slot of the same size: it is not built, laid out or painted,
+and its state is kept. The same trick works inside a column row, such as a long agent turn.
+Rows with inputs, animations, focus, images and nested views are left alone. While text is selected,
+all rows are drawn. A test compares everything a mod sees with and without the cache: scrolling, sizes,
+clicks, selection and sticking to the bottom.
+Code: `crates/herdr-shell/src/ram_cache/`, `vendor/gpui-pre/src/window/herdr_ram_cache.rs`.
 
-| | Без кэша | С кэшем |
+| | No cache | Cache |
 | --- | --- | --- |
-| Прокрутка длинного чата: CPU процесса | 3,93 с | 2,53 с (−36%) |
-| Прокрутка: время кадра | 3,27 мс | 1,71 мс |
-| Стрим короткого ответа: CPU | 2,09 с | 1,43 с (−32%) |
-| Стрим длинного хода агента: CPU | 1,22 с | 1,10 с (−9%) |
-| Память кэша | — | до 2,5 МБ |
+| Scrolling a long chat: process CPU | 3.93 s | 2.53 s (−36%) |
+| Scrolling: frame time | 3.27 ms | 1.71 ms |
+| Streaming a short reply: CPU | 2.09 s | 1.43 s (−32%) |
+| Streaming a long agent turn: CPU | 1.22 s | 1.10 s (−9%) |
+| Cache memory | — | up to 2.5 MB |
 
-| Переменная | Что делает |
+| Variable | What it does |
 | --- | --- |
-| `HERDR_RAM_CACHE=0` | выключить кэш |
-| `HERDR_RAM_CACHE_NESTED=0` | выключить только уровень внутри строки |
-| `HERDR_RAM_CACHE_MB` | лимит памяти, по умолчанию 256 |
-| `HERDR_RAM_CACHE_TRACE=1` | раз в секунду в stderr: сколько строк построено и пропущено |
+| `HERDR_RAM_CACHE=0` | disable the cache |
+| `HERDR_RAM_CACHE_NESTED=0` | disable only the level inside a row |
+| `HERDR_RAM_CACHE_MB` | memory limit, default 256 |
+| `HERDR_RAM_CACHE_TRACE=1` | once a second to stderr: rows built and skipped |
 
-### 4. Растровый кэш (`RASTER-CACHE:`)
+### 4. Raster cache (`RASTER-CACHE:`)
 
-**Проблема.** После RAM-CACHE за экраном ничего не строится, но видимые строки и весь вид чата
-на каждом кадре прокрутки по-прежнему собираются, раскладываются и рисуются заново, хотя
-изменилось только смещение.
+**Problem.** With RAM-CACHE nothing off screen is built, but the visible rows and the whole chat view
+are still rebuilt, laid out and painted on every scroll frame, even though only the offset changed.
 
-**Исправление.** Как композитинг в браузере: уже нарисованное при прокрутке сдвигается, а не строится заново.
-- **Строки.** Неизменная строка области прокрутки повторяет операции отрисовки и хитбоксы
-  прошлого кадра со сдвигом, без сборки, раскладки и отрисовки.
-- **Вид.** Кадр, где изменилась только прокрутка, вид чата не перестраивает вовсе: повторяется
-  его прошлый кадр, строки сдвигаются, ползунок полосы прокрутки встаёт на новое место.
-- Через 150 мс после остановки и перед нажатием или касанием кадр рисуется вживую, поэтому
-  клики и выделение работают как без кэша. Обработчики повторённой строки получают события
-  сдвинутыми назад на путь строки, как там, где она была нарисована, поэтому колесо,
-  перетаскивание и движение мыши кадр не перерисовывают, а `local_position` в них верна. Если
-  от движения мыши у элемента сменилось состояние `hover`, следующий кадр рисуется вживую.
-  Строки с анимациями, полями ввода и нативными видами не повторяются; пока включена
-  доступность (VoiceOver), строки и виды не повторяются. Хранится только прошлый кадр, памяти
-  больше не нужно.
-- Вид, который сам читает смещение прокрутки при отрисовке, видит его с задержкой до 150 мс.
+**Fix.** Like compositing in a browser: what is already drawn is shifted while scrolling, not rebuilt.
+- **Rows.** An unchanged row of a scroll area replays the previous frame's paint operations and hitboxes,
+  shifted, without build, layout or paint.
+- **View.** A frame where only the scroll offset changed does not rebuild the chat view at all: its
+  previous frame is replayed, rows are shifted, and the scrollbar thumb moves to its new place.
+- 150 ms after scrolling stops, and before a press or touch, the frame is drawn live, so clicks and
+  selection work as without the cache. Handlers of a replayed row get events shifted back by the row's
+  travel, as where it was drawn, so wheel, drag and mouse moves do not force a redraw and
+  `local_position` in them is correct. If a mouse move changes an element's `hover` state, the next
+  frame is drawn live. Rows with animations, inputs and native views are not replayed; while
+  accessibility (VoiceOver) is on, rows and views are not replayed. Only the previous frame is kept,
+  so no extra memory is needed.
+- A view that reads the scroll offset itself while rendering sees it up to 150 ms late.
 
-Известные ограничения:
-- Пока колесо крутится, а мышь стоит, подсветка `hover` едет со строкой до кадра вживую.
-- Обработчик мыши или колеса повторённой строки получает `position` в координатах кадра, где
-  строка была нарисована (`local_position` и попадания верны).
-- Одинаковые строки различаются по порядку: после перестановки `on_scroll_wheel` строки может
-  сработать с обработчиком её соседки до кадра вживую (у кнопок и кликов этого нет).
-- Строка, которую кэш всегда рисует заново (с картинкой, с высотой от колонки, сжимаемая),
-  выключает повтор всего вида, пока она в области.
-- Часть строки дальше экрана от неё (например, бейдж на `top(-2000)`) не повторяется и может
-  не появиться до кадра вживую; то же у пропущенной строки дальше второго экрана, если её
-  `absolute`-ребёнок выступает в экран. Любой `absolute` в строке расширяет её видимость на
-  экран, поэтому у пузырей с бейджами пропусков меньше.
-- Строка, у которой сузился предок внутри колонки при той же ширине окна, повторяется со
-  старой шириной, пока не изменится её высота.
-- Строке без обрезки с `min_h(0)` слот не даёт сжиматься; вертикальные проценты `top`/`bottom`
-  у строки считаются от ширины колонки; `absolute`-строка получает ширину своего слота.
-- Таймер 150 мс общий на окно: пока в одном виде крутится колесо, другие повторённые виды окна
-  тоже ждут остановки.
-- Захват, отсечённый маской, сбрасывает места вложенных повторов, но не пустые на его правой
-  границе и не части `raster_follow_*` внутри него.
-- RAM-кэш держит последнее состояние каждого вида со всеми обработчиками; состояние
-  закрытого вида освобождается, только когда видов в кэше больше 8.
+Known limitations:
+- While the wheel spins and the mouse stands still, the `hover` highlight travels with the row until a live frame.
+- A mouse or wheel handler of a replayed row gets `position` in the coordinates of the frame where the
+  row was drawn (`local_position` and hit testing are correct).
+- Identical rows are told apart by order: after a reorder, a row's `on_scroll_wheel` may fire with its
+  neighbor's handler until a live frame (buttons and clicks are not affected).
+- A row the cache always redraws (with an image, with a height taken from the column, shrinkable)
+  disables replay of the whole view while it is in the area.
+- A part of a row more than a screen away from it (for example, a badge at `top(-2000)`) is not replayed
+  and may not show until a live frame; the same applies to a skipped row beyond the second screen if its
+  `absolute` child reaches into view. Any `absolute` in a row widens its visibility by a screen,
+  so bubbles with badges are skipped less often.
+- A row whose ancestor inside the column narrowed while the window width stayed the same is replayed
+  at its old width until its height changes.
+- A row without clipping with `min_h(0)` cannot shrink below its slot; vertical percentages in
+  `top`/`bottom` of a row are taken from the column width; an `absolute` row gets its slot's width.
+- The 150 ms timer is per window: while the wheel spins in one view, other replayed views of the window
+  also wait for it to stop.
+- A capture clipped by a mask resets the places of nested replays, but not empty ones on its right
+  edge and not `raster_follow_*` parts inside it.
+- The RAM cache keeps the last state of each view with all its handlers; the state of a closed view is
+  freed only when the cache holds more than 8 views.
 
-Тесты сравнивают отрисовку и попадания кликов с кэшем и без: строки разной вёрстки
-(проценты, поля, центрированная колонка, скрытые и сжимаемые строки, бейджи), смена цвета и
-оформления текста, дальние скачки, клики по краю строки, кадры после остановки, `hover` и
-движение мыши после колеса (что видит `on_mouse_move`), поля колонки (`p`, `px_1_4`) и
-`scroll_to_item` за последней строкой. Нужна серия
-RAM-CACHE: строки повторяются только у ленивых строк RAM-CACHE, поэтому `HERDR_RAM_CACHE=0`
-выключает и этот кэш.
-Код: `vendor/gpui-pre/src/window/herdr_raster_cache*`, `crates/herdr-shell/src/raster_cache/`.
+Tests compare painting and click hits with and without the cache: rows of different layouts
+(percentages, margins, a centered column, hidden and shrinkable rows, badges), changes of color and
+text decoration, long jumps, clicks at a row's edge, frames after scrolling stops, `hover` and mouse
+moves after a wheel (what `on_mouse_move` sees), column padding (`p`, `px_1_4`) and `scroll_to_item`
+past the last row. Requires the RAM-CACHE series: only RAM-CACHE lazy rows are replayed, so
+`HERDR_RAM_CACHE=0` disables this cache too.
+Code: `vendor/gpui-pre/src/window/herdr_raster_cache*`, `crates/herdr-shell/src/raster_cache/`.
 
-| Прокрутка длинного чата, 8 с | Без кэша | С кэшем |
+| Scrolling a long chat, 8 s | No cache | Cache |
 | --- | --- | --- |
-| Время кадра (`Window::draw`) | 3,40 мс | 2,28 мс (−33%) |
-| Главный поток занят | 39,9% | 28,3% |
-| CPU процесса | 3,83 с | 3,27 с (−15%) |
-| Память | 169–175 МБ | 172–175 МБ |
+| Frame time (`Window::draw`) | 3.40 ms | 2.28 ms (−33%) |
+| Main thread busy | 39.9% | 28.3% |
+| Process CPU | 3.83 s | 3.27 s (−15%) |
+| Memory | 169–175 MB | 172–175 MB |
 
-Почти всё, что осталось от кадра, — вставка готовых операций в сцену. Убрать её можно, только
-храня строки текстурами; это пока не сделано.
+Most of what is left of the frame is inserting ready operations into the scene. Only keeping rows as
+textures can remove it; that is not done yet.
 
-| Переменная | Что делает |
+| Variable | What it does |
 | --- | --- |
-| `HERDR_RASTER_CACHE=0` | выключить кэш |
-| `HERDR_RASTER_CACHE_SCROLL=0` | повторять только строки, вид перестраивать |
-| `HERDR_RASTER_CACHE_TRACE=1` | раз в секунду в stderr: сколько видов и строк повторено |
+| `HERDR_RASTER_CACHE=0` | disable the cache |
+| `HERDR_RASTER_CACHE_SCROLL=0` | replay only rows, rebuild the view |
+| `HERDR_RASTER_CACHE_TRACE=1` | once a second to stderr: views and rows replayed |
 
-## Как подтянуть новую версию апстрима
+## Pulling a new upstream version
 
 ```sh
 git remote add upstream https://github.com/herdrdev/herdr-app.git
@@ -179,5 +178,5 @@ git fetch upstream
 git rebase upstream/master
 ```
 
-Каждая серия трогает только несколько мест. Их список с объяснением, что куда переносить при конфликте,
-есть в README соответствующей серии.
+Each series touches only a few places: find them by the markers (command at the top); changes to
+`vendor/` are listed with explanations in `vendor/PATCHES.md`.
