@@ -353,6 +353,20 @@ impl TaffyLayoutEngine {
     // snapped independently, but the raw content-box origin can carry a
     // 1dp residual into descendants.
 
+    // HERDR: RAM-CACHE: the node `id` was laid out in, and how far inside its edges its content box lies.
+    pub(crate) fn parent_inset(&self, id: LayoutId) -> Option<(LayoutId, Edges<f32>)> {
+        let parent = self.taffy.parent(id.0)?;
+        let layout = self.taffy.layout(parent).ok()?;
+        let (padding, border) = (layout.padding, layout.border);
+        let inset = Edges {
+            top: padding.top + border.top,
+            right: padding.right + border.right,
+            bottom: padding.bottom + border.bottom,
+            left: padding.left + border.left,
+        };
+        Some((LayoutId::from(parent), inset))
+    }
+
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
         if let Some(layout) = self.absolute_layout_bounds.get(&id).cloned() {
             return layout;

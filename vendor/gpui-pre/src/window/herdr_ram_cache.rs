@@ -35,6 +35,19 @@ impl Window {
         self.next_frame.accessed_element_states.len()
     }
 
+    /// The content box of the element `layout_id` was laid out in, inside its
+    /// padding and border, as laid out in this frame; for prepaint.
+    pub fn parent_content_bounds(&mut self, layout_id: crate::LayoutId) -> Option<crate::Bounds<crate::Pixels>> {
+        let (parent, inset) = self.layout_engine.as_ref()?.parent_inset(layout_id)?;
+        let bounds = self.layout_bounds(parent);
+        let scale = self.scale_factor();
+        let edge = |device: f32| crate::px(device / scale);
+        Some(crate::Bounds::from_corners(
+            crate::point(bounds.left() + edge(inset.left), bounds.top() + edge(inset.top)),
+            crate::point(bounds.right() - edge(inset.right), bounds.bottom() - edge(inset.bottom)),
+        ))
+    }
+
     /// Carries `states` into the next frame as if their elements were drawn.
     pub fn keep_element_states(&mut self, states: &KeptElementStates) {
         self.next_frame
