@@ -26,6 +26,25 @@ A self-built app does not update itself, and auto-update will not overwrite it.
 
 To update: `git pull && git submodule update`, then run `scripts/install-macos` again.
 
+## Mods (optional)
+
+`mods/` holds the look built on top of the patched core. The core patches do not depend on it.
+- `ushi-naruse` (a fork of [naruse/herdr-chat](https://github.com/naruse/herdr-chat), MIT) and
+  `ushi-naruse-file`: a rotating gradient ring around the input box, an image viewer with zoom and pan
+  inside Herdr, drafts kept across reloads, large images in replies, a scrollable question panel.
+- `spaces-bar`, `spaces-status`, `agents-recent`, `terminals-bar-proc`, `activity-bar`, `usage`:
+  the "black hole" spinner, gradient status icons, a cool orchid-to-ice theme for the sidebar and tabs.
+- `layouts/chat.json`: the layout colors of that theme.
+
+```sh
+cp -R mods/ushi-naruse mods/ushi-naruse-file mods/spaces-bar mods/spaces-status mods/agents-recent \
+  mods/terminals-bar-proc mods/activity-bar mods/usage ~/.config/herdr-app/mods/
+cp mods/layouts/chat.json ~/.config/herdr-app/layouts/
+```
+
+This replaces mods of the same name; back up yours first. The input ring needs the patched core
+(`.spin(ms, { scale, fps })`).
+
 ## What is fixed
 
 ### 1. Scroll lag (`SCROLL-LATENCY:`)

@@ -1,0 +1,27 @@
+{
+  "place": "none",
+  "lib": [
+    "chat-entries.js",
+    "chat-stack.js",
+    "key-names.js",
+    "location.js",
+    "machine-color.js"
+  ],
+  "title": "Terminals tabs",
+  "cloned_from": {
+    "name": "terminals-bar",
+    "version": "0.1.18"
+  },
+  "palette": [
+    {
+      "title": "Tab: move left",
+      "command": "terminals-bar-proc.move-left",
+      "words": "tab move reorder left"
+    },
+    {
+      "title": "Tab: move right",
+      "command": "terminals-bar-proc.move-right",
+      "words": "tab move reorder right"
+    }
+  ]
+}

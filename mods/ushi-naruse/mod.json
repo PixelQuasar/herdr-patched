@@ -1,0 +1,65 @@
+{
+  "place": "none",
+  "title": "Chat",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Chat: search",
+      "command": "ushi-naruse.search",
+      "words": "chat search find"
+    },
+    {
+      "title": "Chat: back to terminal (close the chat, keep the session)",
+      "command": "ushi-naruse.back",
+      "words": "chat terminal claude codex escape"
+    },
+    {
+      "title": "Chat: show or hide the terminal",
+      "command": "ushi-naruse.terminal",
+      "words": "chat terminal show hide"
+    },
+    {
+      "title": "Chat: input glow while the agent works (on/off)",
+      "command": "ushi-naruse.glow",
+      "words": "chat input glow gradient border animation"
+    },
+    {
+      "title": "Chat: larger text",
+      "command": "ushi-naruse.font-bigger",
+      "words": "chat font size text bigger zoom"
+    },
+    {
+      "title": "Chat: smaller text",
+      "command": "ushi-naruse.font-smaller",
+      "words": "chat font size text smaller zoom"
+    },
+    {
+      "title": "Chat: text size like the terminals",
+      "command": "ushi-naruse.font-reset",
+      "words": "chat font size text reset terminal"
+    }
+  ],
+  "overlay": {
+    "kind": "dialog",
+    "width": 760,
+    "height": 0.85
+  },
+  "lib": [
+    "chat-text.js",
+    "chat-tasks.js",
+    "chat-context.js",
+    "mermaid.js",
+    "powershell.js",
+    "image-size.js",
+    "chat-entries.js",
+    "chat-sdk.js",
+    "diff.js",
+    "chat-export.js",
+    "md-html.js",
+    "html-pdf.js",
+    "open.js",
+    "filetype.js",
+    "codex-locate.js",
+    "chat-glow.js"
+  ]
+}

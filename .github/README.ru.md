@@ -26,6 +26,25 @@ ZIG=/opt/homebrew/opt/zig@0.16/bin/zig scripts/install-macos
 
 Обновить: `git pull && git submodule update` и снова `scripts/install-macos`.
 
+## Моды (по желанию)
+
+В `mods/` лежит оформление поверх патченого ядра. Патчи ядра от него не зависят.
+- `ushi-naruse` (форк [naruse/herdr-chat](https://github.com/naruse/herdr-chat), MIT) и
+  `ushi-naruse-file`: крутящаяся градиентная рамка поля ввода, просмотр картинок с зумом и сдвигом
+  внутри Herdr, черновики, переживающие перезагрузку, крупные картинки в ответах, прокрутка панели вопросов.
+- `spaces-bar`, `spaces-status`, `agents-recent`, `terminals-bar-proc`, `activity-bar`, `usage`:
+  спиннер «чёрная дыра», градиентные иконки статусов, холодная тема «орхидея → лёд» для сайдбара и вкладок.
+- `layouts/chat.json`: цвета раскладки этой темы.
+
+```sh
+cp -R mods/ushi-naruse mods/ushi-naruse-file mods/spaces-bar mods/spaces-status mods/agents-recent \
+  mods/terminals-bar-proc mods/activity-bar mods/usage ~/.config/herdr-app/mods/
+cp mods/layouts/chat.json ~/.config/herdr-app/layouts/
+```
+
+Одноимённые моды заменятся, сохрани свои заранее. Рамке поля ввода нужно патченое ядро
+(`.spin(ms, { scale, fps })`).
+
 ## Что исправлено
 
 ### 1. Отставание прокрутки (`SCROLL-LATENCY:`)
