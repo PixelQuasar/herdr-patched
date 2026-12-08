@@ -18,6 +18,10 @@
 //! inherited text style on every frame; a row whose real height turns out to
 //! differ is remeasured and the view is drawn again. While text is selected
 //! every row is drawn, so a selection can reach rows scrolled out of view.
+//!
+//! A row that is itself a column gets the same treatment one level down, so a
+//! long block that changes as a whole (a reply streaming under the last
+//! message) still skips the parts of it that are off screen.
 
 use std::{
     cell::RefCell,
@@ -29,8 +33,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, EntityId, GlobalElementId,
-    InspectorElementId, IntoElement, KeptElementStates, LayoutId, Pixels, Size, Style, Window,
-    px,
+    InspectorElementId, IntoElement, KeptElementStates, LayoutId, ParentElement as _, Pixels, Size, Style,
+    Styled as _, Window, px,
 };
 
 use crate::{
@@ -71,10 +75,9 @@ pub(crate) fn children(
         forget();
         return None;
     }
-    if !column_scroll(component, refinement, scroll_y, scroll_x) {
-        return None;
-    }
-    rows(runtime, snapshot, arena, id, inherited, materialize, window, cx)
+    let level = column_scroll(id, component, refinement, scroll_y, scroll_x)?;
+    let align = column_align(component, refinement);
+    rows(runtime, snapshot, arena, id, level, align, inherited, materialize, window, cx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -83,6 +86,8 @@ fn rows(
     snapshot: Option<&RenderSnapshot>,
     arena: &SpecArena,
     id: SpecId,
+    level: Level,
+    align: gpui::AlignItems,
     inherited: gpui::Hsla,
     materialize: Materialize,
     window: &mut Window,
@@ -98,16 +103,24 @@ fn rows(
         return None;
     }
     let view = window.current_view();
-    let place = MEMO.with_borrow_mut(|memo| memo.for_view(view, snapshot).ordinal(id));
+    let place = match level {
+        Level::Scroll => MEMO.with_borrow_mut(|memo| memo.for_view(view, snapshot).ordinal(id)),
+        Level::Row(place) => place,
+    };
+    if matches!(level, Level::Row(_)) && bounded(&own(arena, id)) {
+        return None;
+    }
     let keys = row_keys(view, snapshot, container, place);
     let mut rows = Vec::with_capacity(children.len());
-    for (child, key) in children.iter().zip(keys) {
+    for (index, (child, (key, reaches))) in children.iter().zip(keys).enumerate() {
+        let level = level.child(place, index);
+        let key = key.filter(|_| alone_alike(&own(arena, *child)));
         let Some(key) = key else {
-            rows.push(materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx));
+            rows.push(level.within(*child, || materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx)));
             continue;
         };
-        let size = STORE.with_borrow_mut(|store| store.size(key));
-        let row = match size {
+        let stored = STORE.with_borrow_mut(|store| store.size(key));
+        let row = match stored {
             Some(size) => {
                 let runtime = runtime.clone();
                 let snapshot = snapshot.clone();
@@ -116,10 +129,15 @@ fn rows(
                 Row::lazy(
                     key,
                     size,
+                    reaches,
                     outer(arena, child),
+                    Placing { align, width: own(arena, child).size.width },
+                    stored.is_some().then_some(view),
                     Box::new(move |window, cx| {
                         window.with_saved_element_ids(&ids, |window| {
-                            materialize(&runtime, Some(&snapshot), snapshot.arena(), child, inherited, window, cx)
+                            level.within(child, || {
+                                materialize(&runtime, Some(&snapshot), snapshot.arena(), child, inherited, window, cx)
+                            })
                         })
                     }),
                 )
@@ -127,7 +145,8 @@ fn rows(
             None => {
                 super::trace(|trace| trace.rows_eager += 1);
                 let mark = window.element_states_mark();
-                let element = materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx);
+                let element =
+                    level.within(*child, || materialize(runtime, Some(snapshot), arena, *child, inherited, window, cx));
                 let mut row = Row::eager(key, element);
                 row.states.extend_since(window, mark);
                 row
@@ -138,9 +157,8 @@ fn rows(
     Some(rows)
 }
 
-/// The parts of a row's own style that place it among its siblings, which its
-/// slot keeps: margins, position, alignment and flex growth.
-fn outer(arena: &SpecArena, id: SpecId) -> gpui::StyleRefinement {
+/// A row's own style, as its spec sets it.
+fn own(arena: &SpecArena, id: SpecId) -> gpui::StyleRefinement {
     let mut style = gpui::StyleRefinement::default();
     for op in arena.node(id).map(|node| node.ops()).unwrap_or_default() {
         match op {
@@ -153,6 +171,94 @@ fn outer(arena: &SpecArena, id: SpecId) -> gpui::StyleRefinement {
             _ => {}
         }
     }
+    style
+}
+
+/// Whether a column's height is capped, so its children may shrink to fit it.
+fn bounded(style: &gpui::StyleRefinement) -> bool {
+    style.size.height.is_some_and(|height| height != gpui::Length::Auto)
+        || style.max_size.height.is_some_and(|height| height != gpui::Length::Auto)
+}
+
+/// Whether a row laid out on its own comes out as in its column: not when its
+/// height depends on the column's, when the column may shrink it (it clips,
+/// so it has no minimum height) or when it is hidden and takes no gap.
+fn alone_alike(style: &gpui::StyleRefinement) -> bool {
+    let relative = |length: Option<gpui::Length>| matches!(length, Some(gpui::Length::Definite(gpui::DefiniteLength::Fraction(_))));
+    let sized_by_column = relative(style.size.height) || relative(style.min_size.height) || relative(style.max_size.height);
+    let clips = [style.overflow.x, style.overflow.y].into_iter().flatten().any(|overflow| overflow != gpui::Overflow::Visible);
+    let shrinks = clips && style.flex_shrink != Some(0.);
+    !sized_by_column && !shrinks && style.display != Some(gpui::Display::None)
+}
+
+/// How a column lines its children up across itself: a block and a flex
+/// column with the default alignment stretch them.
+fn column_align(component: &Component, refinement: &gpui::StyleRefinement) -> gpui::AlignItems {
+    let display = match component {
+        Component::Div => gpui::Display::Block,
+        _ => gpui::Display::Flex,
+    };
+    match refinement.display.unwrap_or(display) {
+        gpui::Display::Block => gpui::AlignItems::Stretch,
+        _ => refinement.align_items.unwrap_or(gpui::AlignItems::Stretch),
+    }
+}
+
+/// What a lazy row needs to be laid out on its own as its column lays it out.
+struct Placing {
+    align: gpui::AlignItems,
+    width: Option<gpui::Length>,
+}
+
+impl Placing {
+    /// Puts `element`, the row whose slot is `slot`, in a box as wide as its
+    /// column's content and lined up as the column does, so its width, stretch,
+    /// alignment and percentages resolve as in the column. Returns the box, the
+    /// box's width, where it goes so the row lands on its slot (its top margin
+    /// and relative offset, which the slot already holds, taken off) and the
+    /// row's vertical margins. `content` is the column's content box; without
+    /// it, the box is guessed from the slot.
+    fn place(
+        &self,
+        element: AnyElement,
+        outer: &gpui::StyleRefinement,
+        slot: Bounds<Pixels>,
+        content: Option<Bounds<Pixels>>,
+        window: &Window,
+    ) -> (AnyElement, Pixels, gpui::Point<Pixels>, Pixels) {
+        let rem = window.rem_size();
+        if outer.position == Some(gpui::Position::Absolute) {
+            return (element, slot.size.width, slot.origin, px(0.));
+        }
+        let length = |length: Option<gpui::Length>, base: Pixels| match length {
+            Some(gpui::Length::Definite(length)) => length.to_pixels(gpui::AbsoluteLength::Pixels(base), rem),
+            _ => px(0.),
+        };
+        let (margin, inset) = (&outer.margin, &outer.inset);
+        let guess = slot.size.width + length(margin.left, slot.size.width) + length(margin.right, slot.size.width);
+        let column = match (content, self.width) {
+            (Some(content), _) => content.size.width,
+            (None, Some(gpui::Length::Definite(gpui::DefiniteLength::Fraction(fraction)))) if fraction > 0. => slot.size.width / fraction,
+            _ => guess,
+        };
+        let shift = |near: Option<gpui::Length>, far: Option<gpui::Length>| match near {
+            Some(gpui::Length::Definite(_)) => length(near, column),
+            _ => -length(far, column),
+        };
+        let left = length(margin.left, column) + shift(inset.left, inset.right);
+        let top = length(margin.top, column) + shift(inset.top, inset.bottom);
+        let mut boxed = gpui::div().flex().flex_col().w(column).child(element);
+        boxed.style().align_items = Some(self.align);
+        let x = content.map_or(slot.origin.x - left, |content| content.left());
+        let origin = gpui::point(x, slot.origin.y - top);
+        (boxed.into_any_element(), column, origin, length(margin.top, column) + length(margin.bottom, column))
+    }
+}
+
+/// The parts of a row's own style that place it among its siblings, which its
+/// slot keeps: margins, position, alignment and flex growth.
+fn outer(arena: &SpecArena, id: SpecId) -> gpui::StyleRefinement {
+    let style = own(arena, id);
     gpui::StyleRefinement {
         margin: style.margin,
         position: style.position,
@@ -184,27 +290,77 @@ pub(crate) fn skipped() -> u64 {
     SKIPPED.with(std::cell::Cell::get)
 }
 
-/// Whether a node is a vertical scroll area that stacks its children in a column.
-fn column_scroll(component: &Component, refinement: &gpui::StyleRefinement, scroll_y: bool, scroll_x: bool) -> bool {
-    if !scroll_y || scroll_x {
-        return false;
+/// Where a column whose children may be drawn lazily sits.
+#[derive(Clone, Copy)]
+enum Level {
+    /// A vertical scroll area.
+    Scroll,
+    /// A row of such a scroll area, with where that row is.
+    Row(u64),
+}
+
+/// How a child of a lazy column is materialized: as a possible row column, or not.
+#[derive(Clone, Copy)]
+struct Within(Option<u64>);
+
+impl Level {
+    fn child(self, place: u64, index: usize) -> Within {
+        match self {
+            Level::Scroll => {
+                let mut hasher = std::hash::DefaultHasher::new();
+                (place, index).hash(&mut hasher);
+                Within(Some(hasher.finish()))
+            }
+            Level::Row(_) => Within(None),
+        }
     }
+}
+
+impl Within {
+    fn within<R>(self, child: SpecId, f: impl FnOnce() -> R) -> R {
+        let previous = ROW_ROOT.with(|cell| cell.replace(self.0.map(|place| (child, place))));
+        let result = f();
+        ROW_ROOT.with(|cell| cell.set(previous));
+        result
+    }
+}
+
+/// Whether a node stacks its children in a column that may draw them lazily:
+/// a vertical scroll area, or a row of one.
+fn column_scroll(
+    id: SpecId,
+    component: &Component,
+    refinement: &gpui::StyleRefinement,
+    scroll_y: bool,
+    scroll_x: bool,
+) -> Option<Level> {
+    let row = ROW_ROOT.with(|cell| cell.get()).filter(|(root, _)| *root == id).map(|(_, place)| place);
+    if row.is_some() {
+        ROW_ROOT.with(|cell| cell.set(None));
+    }
+    let level = match (scroll_y, scroll_x, row) {
+        (true, false, _) => Level::Scroll,
+        (false, false, Some(place)) if super::nested_enabled() => Level::Row(place),
+        _ => return None,
+    };
     let (display, direction) = match component {
         Component::VFlex => (gpui::Display::Flex, gpui::FlexDirection::Column),
         Component::HFlex => (gpui::Display::Flex, gpui::FlexDirection::Row),
         Component::Div => (gpui::Display::Block, gpui::FlexDirection::Row),
-        _ => return false,
+        _ => return None,
     };
-    match refinement.display.unwrap_or(display) {
+    let column = match refinement.display.unwrap_or(display) {
         gpui::Display::Block => true,
         gpui::Display::Flex => refinement.flex_direction.unwrap_or(direction) == gpui::FlexDirection::Column,
         _ => false,
-    }
+    };
+    column.then_some(level)
 }
 
 /// One key per child: its content, its rank among identical siblings, and
-/// the view; `None` for a child that must always be drawn.
-fn row_keys(view: EntityId, snapshot: &RenderSnapshot, container: &crate::spec::SpecNode, place: u64) -> Vec<Option<u64>> {
+/// the view; `None` for a child that must always be drawn. Beside it, whether
+/// the child holds absolutely placed parts, which may reach past its bounds.
+fn row_keys(view: EntityId, snapshot: &RenderSnapshot, container: &crate::spec::SpecNode, place: u64) -> Vec<(Option<u64>, bool)> {
     let children = container.children();
     let mut own = HashWriter(std::hash::DefaultHasher::new());
     for op in container.ops() {
@@ -221,7 +377,7 @@ fn row_keys(view: EntityId, snapshot: &RenderSnapshot, container: &crate::spec::
         }
     }
     let own = own.0.finish();
-    let hashes: Vec<Option<u64>> = MEMO.with_borrow_mut(|memo| {
+    let hashes: Vec<Option<(u64, bool)>> = MEMO.with_borrow_mut(|memo| {
         let entry = memo.for_view(view, snapshot);
         children
             .iter()
@@ -237,19 +393,26 @@ fn row_keys(view: EntityId, snapshot: &RenderSnapshot, container: &crate::spec::
     hashes
         .into_iter()
         .map(|hash| {
-            let hash = hash?;
+            let Some((hash, reaches)) = hash else {
+                return (None, false);
+            };
             let rank = seen.entry(hash).or_default();
             *rank += 1;
             let mut hasher = std::hash::DefaultHasher::new();
             (hash, *rank, own, place, view.as_u64()).hash(&mut hasher);
-            Some(hasher.finish())
+            (Some(hasher.finish()), reaches)
         })
         .collect()
 }
 
-/// What a subtree describes, apart from callback identities; `None` when the
-/// subtree must not be skipped.
-fn content_hash(arena: &SpecArena, root: SpecId) -> Option<u64> {
+/// What a subtree describes, apart from callback identities, and whether it
+/// places a part absolutely; `None` when the subtree must not be skipped.
+fn content_hash(arena: &SpecArena, root: SpecId) -> Option<(u64, bool)> {
+    thread_local! {
+        static ABSOLUTE: Option<u16> = crate::style::nullary_index("absolute");
+    }
+    let absolute = ABSOLUTE.with(|absolute| *absolute);
+    let mut reaches = false;
     let mut hasher = HashWriter(std::hash::DefaultHasher::new());
     let mut stack = vec![root];
     let mut visited = 0usize;
@@ -283,13 +446,16 @@ fn content_hash(arena: &SpecArena, root: SpecId) -> Option<u64> {
                     write!(hasher, "s{name}").ok()?;
                     stack.push(*detached);
                 }
-                op => write!(hasher, "{op:?}").ok()?,
+                op => {
+                    reaches |= matches!(op, SpecOp::NullaryStyle(index) if Some(*index) == absolute);
+                    write!(hasher, "{op:?}").ok()?;
+                }
             }
         }
         write!(hasher, "#{}", node.children().len()).ok()?;
         stack.extend(node.children().iter().rev());
     }
-    Some(hasher.0.finish())
+    Some((hasher.0.finish(), reaches))
 }
 
 fn allowed(component: &Component) -> bool {
@@ -348,7 +514,7 @@ struct Memo {
 
 struct MemoEntry {
     snapshot: RenderSnapshot,
-    hashes: HashMap<SpecId, Option<u64>>,
+    hashes: HashMap<SpecId, Option<(u64, bool)>>,
     scrolls: Vec<SpecId>,
     used: u64,
 }
@@ -504,6 +670,7 @@ impl Store {
 
 thread_local! {
     static SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ROW_ROOT: std::cell::Cell<Option<(SpecId, u64)>> = const { std::cell::Cell::new(None) };
     static STORE: RefCell<Store> = RefCell::new(Store::default());
     static MEMO: RefCell<Memo> = RefCell::new(Memo::default());
 }
@@ -513,12 +680,17 @@ fn text_key(window: &Window) -> u64 {
     let mut hasher = HashWriter(std::hash::DefaultHasher::new());
     let _ = write!(
         hasher,
-        "{:?}{:?}{:?}{:?}{:?}{:?}{}",
+        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}",
         style.font_family,
+        style.font_features,
+        style.font_fallbacks,
         style.font_size,
         style.line_height,
         style.font_weight,
         style.font_style,
+        style.white_space,
+        style.text_overflow,
+        style.line_clamp,
         window.rem_size(),
         window.scale_factor(),
     );
@@ -531,8 +703,12 @@ type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
 struct Row {
     key: u64,
     near: bool,
+    reaches: bool,
     size: Option<Size<Pixels>>,
     outer: gpui::StyleRefinement,
+    placing: Option<Placing>,
+    slot: Option<LayoutId>,
+    rerender: Option<EntityId>,
     build: Option<Build>,
     element: Option<AnyElement>,
     states: KeptElementStates,
@@ -543,16 +719,48 @@ impl Row {
         Self {
             key,
             near: true,
+            reaches: false,
             size: None,
             outer: gpui::StyleRefinement::default(),
+            placing: None,
+            slot: None,
+            rerender: None,
             build: None,
             element: Some(element),
             states: KeptElementStates::default(),
         }
     }
 
-    fn lazy(key: u64, size: Size<Pixels>, outer: gpui::StyleRefinement, build: Build) -> Self {
-        Self { key, near: false, size: Some(size), outer, build: Some(build), element: None, states: KeptElementStates::default() }
+    fn lazy(
+        key: u64,
+        size: Size<Pixels>,
+        reaches: bool,
+        outer: gpui::StyleRefinement,
+        placing: Placing,
+        rerender: Option<EntityId>,
+        build: Build,
+    ) -> Self {
+        Self {
+            key,
+            near: false,
+            reaches,
+            size: Some(size),
+            outer,
+            placing: Some(placing),
+            slot: None,
+            rerender,
+            build: Some(build),
+            element: None,
+            states: KeptElementStates::default(),
+        }
+    }
+
+    /// Has the view render again when the row, built from what was stored,
+    /// came out other than its slot, so the next frame draws it live.
+    fn rerender(&self, cx: &mut App) {
+        if let Some(view) = self.rerender {
+            cx.defer(move |cx| cx.notify(view));
+        }
     }
 
     fn measure(&mut self, bounds: Bounds<Pixels>, height: Pixels, window: &Window) {
@@ -612,7 +820,9 @@ impl Element for Row {
         style.size.width = size.width.into();
         style.size.height = size.height.into();
         style.flex_shrink = 0.;
-        (window.request_layout(style, [], cx), ())
+        let slot = window.request_layout(style, [], cx);
+        self.slot = Some(slot);
+        (slot, ())
     }
 
     fn prepaint(
@@ -645,7 +855,8 @@ impl Element for Row {
             STORE.with_borrow_mut(|store| store.remove(self.key));
             window.request_animation_frame();
         }
-        let visible = window.content_mask().bounds.intersects(&bounds);
+        let reach = if self.reaches { margin } else { px(0.) };
+        let visible = window.content_mask().bounds.dilate(reach).intersects(&bounds);
         if !visible && valid {
             SKIPPED.with(|skipped| skipped.set(skipped.get() + 1));
             super::trace(|trace| trace.rows_skipped += 1);
@@ -659,24 +870,34 @@ impl Element for Row {
         let build = self.build.take()?;
         super::trace(|trace| trace.rows_built += 1);
         let mark = window.element_states_mark();
-        let mut element = build(window, cx);
+        let element = build(window, cx);
+        let (mut element, width, origin, margins) = match self.placing.as_ref() {
+            Some(placing) => {
+                let content = self.slot.and_then(|slot| window.parent_content_bounds(slot));
+                placing.place(element, &self.outer, bounds, content, window)
+            }
+            None => (element, bounds.size.width, bounds.origin, px(0.)),
+        };
         let available = Size {
-            width: AvailableSpace::Definite(bounds.size.width),
+            width: AvailableSpace::Definite(width),
             height: AvailableSpace::MinContent,
         };
         let size = element.layout_as_root(available, window, cx);
-        element.prepaint_at(bounds.origin, window, cx);
+        let height = size.height - margins;
+        element.prepaint_at(origin, window, cx);
         self.states.extend_since(window, mark);
         self.element = Some(element);
         if !valid {
+            self.rerender(cx);
             return None;
         }
-        if (size.height - bounds.size.height).abs() >= px(0.5) {
+        if (height - bounds.size.height).abs() >= px(0.5) {
             super::trace(|trace| trace.rows_resized += 1);
             STORE.with_borrow_mut(|store| store.strike(self.key));
             window.request_animation_frame();
+            self.rerender(cx);
         }
-        Some(size.height)
+        Some(height)
     }
 
     fn paint(
