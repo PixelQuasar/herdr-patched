@@ -3378,6 +3378,7 @@ impl App {
 
     /// Tell GPUI that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
+        crate::window::raster_notified(entity_id); // HERDR: RASTER-CACHE:
         let window_invalidators = mem::take(
             self.window_invalidators_by_entity
                 .entry(entity_id)
