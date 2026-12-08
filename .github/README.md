@@ -5,6 +5,25 @@
 новых модулях, в существующем коде только короткие вставки с маркерами (`grep -rn "SCROLL-LATENCY:\|ANIM-REDRAW:\|RAM-CACHE:\|RASTER-CACHE:"`).
 Изменения в `vendor/` записаны в `vendor/PATCHES.md`.
 
+## Установка (macOS, Apple Silicon)
+
+Нужны Xcode Command Line Tools, [rustup](https://rustup.rs) и Homebrew.
+
+```sh
+brew install zig@0.16
+git clone https://github.com/PixelQuasar/herdr-patched.git
+cd herdr-patched
+git submodule update --init --depth 1
+ZIG=/opt/homebrew/opt/zig@0.16/bin/zig scripts/install-macos
+```
+
+Скрипт соберёт release-сборку, поставит её в `~/Applications/Herdr.app` и направит `~/.local/bin/herdr-app` на неё.
+Сборка идёт 10–20 минут. Закрой и снова открой Herdr: терминалы и сессии живут в `herdr-core` и переживают перезапуск.
+У официального Herdr тот же bundle id, поэтому держи запущенным только один из них.
+Самостоятельная сборка не обновляется сама, и автообновление её не перезапишет.
+
+Обновить: `git pull && git submodule update` и снова `scripts/install-macos`.
+
 ## Что исправлено
 
 ### 1. Отставание прокрутки (`SCROLL-LATENCY:`)
@@ -151,25 +170,6 @@ RAM-CACHE: строки повторяются только у ленивых с
 | `HERDR_RASTER_CACHE=0` | выключить кэш |
 | `HERDR_RASTER_CACHE_SCROLL=0` | повторять только строки, вид перестраивать |
 | `HERDR_RASTER_CACHE_TRACE=1` | раз в секунду в stderr: сколько видов и строк повторено |
-
-## Установка (macOS, Apple Silicon)
-
-Нужны Xcode Command Line Tools, [rustup](https://rustup.rs) и Homebrew.
-
-```sh
-brew install zig@0.16
-git clone https://github.com/PixelQuasar/herdr-patched.git
-cd herdr-patched
-git submodule update --init --depth 1
-ZIG=/opt/homebrew/opt/zig@0.16/bin/zig scripts/install-macos
-```
-
-Скрипт соберёт release-сборку, поставит её в `~/Applications/Herdr.app` и направит `~/.local/bin/herdr-app` на неё.
-Сборка идёт 10–20 минут. Закрой и снова открой Herdr: терминалы и сессии живут в `herdr-core` и переживают перезапуск.
-У официального Herdr тот же bundle id, поэтому держи запущенным только один из них.
-Самостоятельная сборка не обновляется сама, и автообновление её не перезапишет.
-
-Обновить: `git pull && git submodule update` и снова `scripts/install-macos`.
 
 ## Как подтянуть новую версию апстрима
 
