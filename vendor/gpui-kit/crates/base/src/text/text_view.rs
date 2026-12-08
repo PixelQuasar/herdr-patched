@@ -1264,7 +1264,7 @@ mod tests {
     use gpui::{
         AppContext as _, Bounds, ClickEvent, Context, CursorStyle, Entity, InteractiveElement as _,
         IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Overflow,
-        ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+        ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
         StyleRefinement, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
         prelude::FluentBuilder as _, px, rems,
     };
@@ -4294,6 +4294,51 @@ mod tests {
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
 
         assert_eq!(cx.opened_url(), Some("https://example.com".to_string()));
+    }
+
+    fn press_link_and_release(cx: &mut TestAppContext, to: Point<Pixels>) -> Option<String> {
+        struct SlipRoot {
+            text_view: Entity<TextViewState>,
+        }
+        impl Render for SlipRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(300.))
+                    .child(crate::TextSelectionLayer)
+                    .child(TextView::new(&self.text_view))
+            }
+        }
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| SlipRoot {
+            text_view: cx.new(|cx| {
+                TextViewState::markdown("[a long example link](https://example.com) after", cx)
+            }),
+        });
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        cx.simulate_mouse_down(point(px(10.), px(10.)), MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        cx.opened_url()
+    }
+
+    #[gpui::test]
+    fn link_opens_when_the_press_slips_a_pixel(cx: &mut TestAppContext) {
+        assert_eq!(
+            press_link_and_release(cx, point(px(11.), px(9.))),
+            Some("https://example.com".to_string())
+        );
+    }
+
+    #[gpui::test]
+    fn dragging_across_a_link_selects_instead_of_opening(cx: &mut TestAppContext) {
+        assert_eq!(press_link_and_release(cx, point(px(80.), px(10.))), None);
     }
 
     #[gpui::test]

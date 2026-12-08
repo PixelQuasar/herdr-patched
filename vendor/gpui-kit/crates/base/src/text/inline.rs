@@ -1534,7 +1534,7 @@ impl Element for Inline {
                     }
                     if text_view_state
                         .as_ref()
-                        .is_some_and(|state| state.read(cx).has_selection(cx))
+                        .is_some_and(|state| state.read(cx).has_dragged_selection(cx))
                     {
                         return;
                     }
@@ -1543,6 +1543,12 @@ impl Element for Inline {
                         Self::link_for_position(&text_layout, &links, event.position)
                     {
                         TextSelection::end(window, cx);
+                        if text_view_state
+                            .as_ref()
+                            .is_some_and(|state| state.read(cx).has_selection(cx))
+                        {
+                            TextSelection::clear(window, cx);
+                        }
                         cx.stop_propagation();
                         let click = ClickEvent::Mouse(MouseClickEvent {
                             down: MouseDownEvent {

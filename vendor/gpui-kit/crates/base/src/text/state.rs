@@ -40,6 +40,9 @@ use crate::{
 };
 
 const CONTEXT: &'static str = "TextView";
+
+/// HERDR: LINK-CLICK: how far a press may slip before it selects instead of clicking a link.
+const LINK_CLICK_SLOP: Pixels = px(4.);
 // Keep coalescing bounded so sustained streams still render intermediate updates.
 const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // Preserve exact first-layout height for small documents while bounding the
@@ -1117,6 +1120,16 @@ impl TextViewState {
 
     pub(crate) fn has_selection(&self, cx: &App) -> bool {
         self.has_view_selection() || self.selection_points(cx).is_some()
+    }
+
+    /// HERDR: LINK-CLICK: a selection more than a press that slipped a few pixels, which
+    /// a release over a link still opens.
+    pub(crate) fn has_dragged_selection(&self, cx: &App) -> bool {
+        self.has_view_selection()
+            || self.selection_points(cx).is_some_and(|(anchor, cursor)| {
+                (anchor.x - cursor.x).abs() > LINK_CLICK_SLOP
+                    || (anchor.y - cursor.y).abs() > LINK_CLICK_SLOP
+            })
     }
 
     pub(super) fn on_action_select_all(
