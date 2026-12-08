@@ -32,8 +32,9 @@ export default class List extends View {
 }
 "#;
 
-fn widths(cx: &mut TestAppContext, ram: bool) -> String {
+fn widths(cx: &mut TestAppContext, ram: bool, raster: bool) -> String {
     super::force(Some(ram));
+    crate::raster_cache::force(Some(raster));
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -105,17 +106,26 @@ fn widths(cx: &mut TestAppContext, ram: bool) -> String {
         .update(|_, cx| list.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree))
         .unwrap_or_default();
     super::force(None);
+    crate::raster_cache::force(None);
     tree.lines().find(|line| line.contains("widths=")).unwrap_or_default().trim().to_owned()
 }
 
 #[gpui::test]
 fn lazy_rows_keep_the_width_their_column_gives_them(cx: &mut TestAppContext) {
-    let live = widths(cx, false);
-    let lazy = widths(cx, true);
+    let live = widths(cx, false, false);
+    let lazy = widths(cx, true, false);
     println!("\n[ram-cache] live {live}\n[ram-cache] lazy {lazy}\n");
     assert!(live.contains("r00=1904,r01=1888,r02=952,"), "unexpected live widths: {live}");
     assert!(live.contains("clicked=3,1 "), "the edges of rows 3 and 1 missed their clicks: {live}");
     assert_eq!(lazy, live);
+}
+
+#[gpui::test]
+fn replayed_rows_keep_the_width_their_column_gives_them(cx: &mut TestAppContext) {
+    let live = widths(cx, false, false);
+    let replayed = widths(cx, true, true);
+    println!("\n[ram-cache] live     {live}\n[ram-cache] replayed {replayed}\n");
+    assert_eq!(replayed, live);
 }
 
 const PROBE: &str = r#"
@@ -151,9 +161,10 @@ export default class Probe extends View {
 /// What a script sees of a list after scrolling, flipping its state and idling:
 /// the sizes its rows reported and whether anything changed while idle; and
 /// how many rows the cache skipped.
-fn probe(cx: &mut TestAppContext, list: &str, ram: bool) -> (String, u64) {
+fn probe(cx: &mut TestAppContext, list: &str, ram: bool, raster: bool) -> (String, u64) {
     let skipped = super::offscreen::skipped();
     super::force(Some(ram));
+    crate::raster_cache::force(Some(raster));
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -219,16 +230,19 @@ fn probe(cx: &mut TestAppContext, list: &str, ram: bool) -> (String, u64) {
     }
     let after = tree(&mut context);
     super::force(None);
+    crate::raster_cache::force(None);
     let sizes = after.lines().find(|line| line.contains("sizes=")).unwrap_or_default().trim().to_owned();
     (format!("{sizes} idle_changed={}", before != after), super::offscreen::skipped() - skipped)
 }
 
 fn assert_probe_like_live(cx: &mut TestAppContext, list: &str) {
-    let (live, _) = probe(cx, list, false);
-    let (ram, skipped) = probe(cx, list, true);
-    println!("\n[probe] skipped {skipped}\n[probe] live   {live}\n[probe] ram    {ram}\n");
+    let (live, _) = probe(cx, list, false, false);
+    let (ram, skipped) = probe(cx, list, true, false);
+    let (raster, _) = probe(cx, list, true, true);
+    println!("\n[probe] skipped {skipped}\n[probe] live   {live}\n[probe] ram    {ram}\n[probe] raster {raster}\n");
     assert!(skipped > 0, "no row was skipped");
     assert_eq!(ram, live, "RAM cache");
+    assert_eq!(raster, live, "RAM and raster caches");
 }
 
 #[gpui::test]
