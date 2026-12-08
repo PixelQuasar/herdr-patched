@@ -17,6 +17,11 @@
 //! frame, deferred a draw, took text input or painted a path, surface, native
 //! view or animated sprite never replays, and nothing replays while assistive
 //! technology reads the window.
+//!
+//! [`scroll`] goes one step further: a view whose scroll areas moved, and
+//! nothing else, draws its frame before with those subtrees moved.
+
+pub(crate) mod scroll;
 
 mod listeners;
 
@@ -63,6 +68,7 @@ struct Drawn {
     origin: Point<Pixels>,
     prepaint: Range<PrepaintStateIndex>,
     paint: Option<Range<PaintIndex>>,
+    area: Option<usize>,
 }
 
 #[derive(Default)]
@@ -87,6 +93,7 @@ struct Cache {
     moved_at: Option<Instant>,
     settling: HashSet<EntityId>,
     stats: Stats,
+    scroll: scroll::State,
     scene_base: usize,
 }
 
@@ -103,6 +110,8 @@ pub struct RasterStats {
     pub entries: usize,
     /// Paint operations kept now.
     pub operations: usize,
+    /// Views drawn from their frame before with moved scroll areas.
+    pub views: u64,
 }
 
 type Stats = RasterStats;
@@ -174,6 +183,7 @@ pub(crate) fn reused_prepaint(window: &Window, old: &Range<PrepaintStateIndex>, 
             drawn.prepaint = shift(&r.start)..shift(&r.end);
             drawn.moved = Some(frame);
         }
+        scroll::reused_prepaint(cache, old, new);
     });
 }
 
@@ -228,6 +238,7 @@ pub(crate) fn reused_paint(window: &Window, old: &Range<PaintIndex>, new: &Paint
         if replayed {
             cache.replayed_in = Some(frame);
         }
+        scroll::reused_paint(cache, old, new);
     });
 }
 
@@ -269,7 +280,7 @@ pub(crate) fn before_event(window: &mut Window, event: &PlatformInput, cx: &mut 
     window.draw(cx).clear(cx);
 }
 
-/// Forgets where subtrees drawn inside the capture of `key`
+/// Forgets where subtrees and scroll areas drawn inside the capture of `key`
 /// painted: the capture dropped what its clip hid, so those places moved.
 fn forget_inside(cache: &mut Cache, key: u64, inside: &Range<usize>) {
     let frame = cache.frame;
@@ -281,6 +292,7 @@ fn forget_inside(cache: &mut Cache, key: u64, inside: &Range<usize>) {
             entry.captured = None;
         }
     }
+    cache.scroll.forget_inside(frame, inside);
 }
 
 /// Whether this frame draws live: input reached the replayed frame before it.
@@ -306,6 +318,7 @@ pub(crate) fn frame_started(window: &Window, cx: &App) {
         cache.notified_before = std::mem::take(&mut cache.notified);
         cache.scene_base = 0;
         cache.seen.clear();
+        cache.scroll.frame_started(frame);
         cache.entries.retain(|_, entry| {
             entry.pending = None;
             entry.replaying = None;
@@ -577,7 +590,8 @@ impl Window {
                 && let Some(drawn) = entry.drawn.take()
             {
                 entry.replaying = drawn.paint;
-                entry.drawn = Some(Drawn { frame, moved: None, replayed: true, origin: bounds.origin, prepaint: start..end, paint: None });
+                let area = cache.scroll.current_area();
+                entry.drawn = Some(Drawn { frame, moved: None, replayed: true, origin: bounds.origin, prepaint: start..end, paint: None, area });
             }
         });
         self.raster_settle_later(moving, cx);
@@ -728,11 +742,12 @@ impl Window {
         };
         with_cache(window, |cache| {
             let frame = cache.frame;
+            let area = cache.scroll.current_area();
             let entry = cache.entries.entry(key).or_default();
             if entry.drawn.as_ref().is_some_and(|drawn| drawn.frame + 1 == frame && drawn.origin != bounds.origin) {
                 cache.moved_at = Some(Instant::now());
             }
-            entry.drawn = Some(Drawn { frame, moved: None, replayed: false, origin: bounds.origin, prepaint: start..end, paint: None });
+            entry.drawn = Some(Drawn { frame, moved: None, replayed: false, origin: bounds.origin, prepaint: start..end, paint: None, area });
             entry.captured = None;
             entry.shift = None;
             entry.pending = Some(pending);
@@ -799,6 +814,7 @@ impl Window {
     pub fn raster_stats(&self) -> RasterStats {
         with_cache(self.handle.window_id(), |cache| {
             let mut stats = std::mem::take(&mut cache.stats);
+            stats.views = std::mem::take(&mut cache.scroll.views);
             stats.entries = cache.entries.len();
             stats.operations = cache
                 .entries

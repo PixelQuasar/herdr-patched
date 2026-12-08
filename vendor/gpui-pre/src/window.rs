@@ -77,6 +77,7 @@ pub use herdr_ram_cache::{KeptElementStates, SavedElementIds};
 mod herdr_raster_cache;
 pub use herdr_raster_cache::RasterStats;
 pub(crate) use herdr_raster_cache::notified as raster_notified;
+pub(crate) use herdr_raster_cache::scroll as raster_scroll; // HERDR: RASTER-CACHE: views whose scroll areas moved draw their frame before.
 
 pub use a11y::A11ySubtreeBuilder;
 use native_view::NativeViewState;
