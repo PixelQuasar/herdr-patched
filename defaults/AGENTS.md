@@ -1331,6 +1331,9 @@ zoom, and are the last layout's: all zero before the first frame, kept while the
 area is hidden, and a `scroll_to_*` request shows in them once it has run, not
 right away. `content_size()` includes padding and is never smaller than the viewport.
 The area is at the end when `offset().y + viewport_size().height >= content_size().height - 1`.
+A wheel scroll does not render the view: `render` sees the new offset up to
+150 ms late, once the scroll stops. A view that needs it on every step calls
+`cx.notify()` from `.on_scroll_wheel(...)`, which renders it on each step.
 Event positions and `on_size_change` sizes are window px: divide them by
 `settings().zoom` before mixing them with these. `list` and `uniform_list` take no handle.
 Lazy lists: `list` and `uniform_list` come from `gpui-kit`, where `div` is;

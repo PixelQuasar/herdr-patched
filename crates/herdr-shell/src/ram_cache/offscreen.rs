@@ -863,6 +863,7 @@ impl Element for Row {
         let reach = if self.reaches { margin } else { px(0.) };
         let visible = window.content_mask().bounds.dilate(reach).intersects(&bounds);
         if !visible && valid {
+            crate::raster_cache::hole(bounds, window); // HERDR: RASTER-CACHE:
             SKIPPED.with(|skipped| skipped.set(skipped.get() + 1));
             super::trace(|trace| trace.rows_skipped += 1);
             STORE.with_borrow(|store| {

@@ -5,7 +5,11 @@
 //! frame before at the row's new origin. The frame after a scroll stops draws
 //! every row live again.
 //!
+//! A view whose scroll area moved, and nothing else in it, is not rebuilt at
+//! all: the window draws its frame before with the area's rows moved.
+//!
 //! - `HERDR_RASTER_CACHE=0` turns it off.
+//! - `HERDR_RASTER_CACHE_SCROLL=0` keeps rebuilding the view and only replays its rows.
 //! - `HERDR_RASTER_CACHE_FILE=<path>` holds `0` or `1`, reread once a second, to
 //!   flip it in a running process for A/B measurements.
 //! - `HERDR_RASTER_CACHE_TRACE=1` prints a `raster-cache:` line to stderr once a second.
@@ -22,6 +26,7 @@ use gpui::{App, Bounds, Pixels, Size, Window};
 
 struct Config {
     on: bool,
+    scroll: bool,
     file: Option<String>,
     trace: bool,
 }
@@ -36,11 +41,13 @@ fn env_flag(name: &str, default: bool) -> bool {
 thread_local! {
     static CONFIG: Config = Config {
         on: env_flag("HERDR_RASTER_CACHE", true),
+        scroll: env_flag("HERDR_RASTER_CACHE_SCROLL", true),
         file: std::env::var("HERDR_RASTER_CACHE_FILE").ok().filter(|path| !path.is_empty()),
         trace: env_flag("HERDR_RASTER_CACHE_TRACE", false),
     };
     static FILE_SWITCH: Cell<(Option<Instant>, bool)> = const { Cell::new((None, true)) };
     static FORCED: Cell<Option<bool>> = const { Cell::new(None) };
+    static FORCED_SCROLL: Cell<Option<bool>> = const { Cell::new(None) };
     static TRACE: RefCell<Option<Instant>> = const { RefCell::new(None) };
 }
 
@@ -48,6 +55,16 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn force(on: Option<bool>) {
     FORCED.with(|forced| forced.set(on));
+}
+
+/// Overrides `HERDR_RASTER_CACHE_SCROLL` for this thread.
+#[cfg(test)]
+pub(crate) fn force_scroll(on: Option<bool>) {
+    FORCED_SCROLL.with(|forced| forced.set(on));
+}
+
+fn scroll_enabled() -> bool {
+    FORCED_SCROLL.with(Cell::get).unwrap_or_else(|| CONFIG.with(|config| config.scroll))
 }
 
 fn file_switch() -> bool {
@@ -65,6 +82,11 @@ fn file_switch() -> bool {
     })
 }
 
+/// Whether a view that only scrolled draws its frame before; the window asks on every scroll.
+fn scroll_on() -> bool {
+    enabled() && scroll_enabled() && crate::ram_cache::offscreen_enabled()
+}
+
 fn enabled() -> bool {
     FORCED.with(Cell::get).unwrap_or_else(|| CONFIG.with(|config| config.on) && file_switch())
 }
@@ -77,6 +99,7 @@ pub(crate) fn size(key: u64, window: &Window) -> Option<Size<Pixels>> {
 /// Replays the prepaint of row `key` at `bounds`; whether it did.
 pub(crate) fn replay_prepaint(key: u64, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> bool {
     let on = enabled();
+    window.raster_scroll_replay(scroll_on);
     on && window.raster_replay_prepaint(key, bounds, cx)
 }
 
@@ -84,6 +107,13 @@ pub(crate) fn replay_prepaint(key: u64, bounds: Bounds<Pixels>, window: &mut Win
 pub(crate) fn replay_paint(key: u64, window: &mut Window) {
     window.raster_replay_paint(key);
     trace(window);
+}
+
+/// Notes a row left undrawn off screen, which a scroll replay must not show.
+pub(crate) fn hole(bounds: Bounds<Pixels>, window: &Window) {
+    if enabled() {
+        window.raster_hole(bounds);
+    }
 }
 
 /// Runs a row's live prepaint, keeping it for the next frame.
@@ -95,6 +125,7 @@ pub(crate) fn prepaint<R>(
     f: impl FnOnce(&mut Window, &mut App) -> R,
 ) -> R {
     let on = enabled();
+    window.raster_scroll_replay(scroll_on);
     if !on {
         return f(window, cx);
     }
@@ -121,8 +152,10 @@ fn trace(window: &Window) {
         *since = Some(now);
         let stats = window.raster_stats();
         eprintln!(
-            "raster-cache: on={} replayed={} captured={} refused={} entries={} operations={}",
+            "raster-cache: on={} scroll={} views={} replayed={} captured={} refused={} entries={} operations={}",
             enabled(),
+            scroll_enabled(),
+            stats.views,
             stats.replayed,
             stats.captured,
             stats.refused,

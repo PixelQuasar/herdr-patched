@@ -73,14 +73,16 @@ struct Run {
     probe: String,
     selected: String,
     replayed: u64,
+    views: u64,
 }
 
-fn run(cx: &mut TestAppContext, ram: bool, on: bool) -> Run {
-    run_in(cx, "", ram, on)
+fn run(cx: &mut TestAppContext, ram: bool, on: bool, scroll_views: bool) -> Run {
+    run_in(cx, "", ram, on, scroll_views)
 }
 
-fn run_in(cx: &mut TestAppContext, align: &str, ram: bool, on: bool) -> Run {
+fn run_in(cx: &mut TestAppContext, align: &str, ram: bool, on: bool, scroll_views: bool) -> Run {
     super::force(Some(on));
+    super::force_scroll(Some(scroll_views));
     crate::ram_cache::force(Some(ram));
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -177,8 +179,9 @@ fn run_in(cx: &mut TestAppContext, align: &str, ram: bool, on: bool) -> Run {
         .unwrap_or_default();
     let probe = tree.lines().find(|line| line.contains("clicked=")).unwrap_or_default().trim().to_owned();
     super::force(None);
+    super::force_scroll(None);
     crate::ram_cache::force(None);
-    Run { frames, probe, selected, replayed: stats.replayed }
+    Run { frames, probe, selected, replayed: stats.replayed, views: stats.views }
 }
 
 /// Where the scrollbar thumb sits, in device pixels: a replay moves it by
@@ -245,28 +248,39 @@ fn assert_like(live: &Run, replayed: &Run) {
 
 #[gpui::test]
 fn lazy_rows_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
-    let live = run(cx, false, false);
-    let lazy = run(cx, true, false);
+    let live = run(cx, false, false, false);
+    let lazy = run(cx, true, false, false);
     assert_eq!(lazy.replayed, 0);
     assert_like(&live, &lazy);
 }
 
 #[gpui::test]
 fn replayed_rows_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
-    let live = run(cx, false, false);
-    let replayed = run(cx, true, true);
+    let live = run(cx, false, false, false);
+    let replayed = run(cx, true, true, false);
     println!("\n[raster-cache] rows replayed: {}, frames compared: {}\n", replayed.replayed, replayed.frames.len());
     assert_eq!(live.replayed, 0);
     assert!(replayed.replayed > 0, "no row was replayed");
+    assert_eq!(replayed.views, 0);
+    assert_like(&live, &replayed);
+}
+
+#[gpui::test]
+fn replayed_views_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
+    let live = run(cx, false, false, true);
+    let replayed = run(cx, true, true, true);
+    println!("\n[raster-cache] views replayed: {}, rows: {}, frames compared: {}\n", replayed.views, replayed.replayed, replayed.frames.len());
+    assert_eq!(live.views, 0);
+    assert!(replayed.views > 0, "no view was replayed");
     assert_like(&live, &replayed);
 }
 
 #[gpui::test]
 fn rows_of_a_centered_column_draw_and_hit_like_live_ones(cx: &mut TestAppContext) {
-    let live = run_in(cx, ".items_center()", false, false);
-    let lazy = run_in(cx, ".items_center()", true, false);
+    let live = run_in(cx, ".items_center()", false, false, false);
+    let lazy = run_in(cx, ".items_center()", true, false, false);
     assert_like(&live, &lazy);
-    let replayed = run_in(cx, ".items_center()", true, true);
+    let replayed = run_in(cx, ".items_center()", true, true, true);
     assert_like(&live, &replayed);
 }
 
@@ -274,6 +288,7 @@ fn rows_of_a_centered_column_draw_and_hit_like_live_ones(cx: &mut TestAppContext
 /// `input`. Returns what the frame drawn for the input did.
 fn after_a_replay(cx: &mut TestAppContext, input: impl FnOnce(&mut VisualTestContext)) -> gpui::RasterStats {
     super::force(Some(true));
+    super::force_scroll(Some(false));
     crate::ram_cache::force(Some(true));
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
@@ -304,6 +319,7 @@ fn after_a_replay(cx: &mut TestAppContext, input: impl FnOnce(&mut VisualTestCon
     input(&mut context);
     let by_input = stats(&mut context);
     super::force(None);
+    super::force_scroll(None);
     crate::ram_cache::force(None);
     by_input
 }
@@ -394,4 +410,88 @@ fn a_closed_window_leaves_no_cache_behind(cx: &mut TestAppContext) {
     super::force(None);
     crate::ram_cache::force(None);
     assert_eq!(gpui::Window::raster_cached_windows(), before + 1);
+}
+
+const MOVES: &str = r#"
+import { View, div } from "gpui-kit";
+import { v_flex, Button, ScrollHandle } from "gpui-base";
+
+export default class Moves extends View {
+  init() {
+    this.handle = ScrollHandle.new();
+    this.moves = [];
+  }
+  render(cx) {
+    return v_flex().size_full()
+      .child(div().h(30).flex().child(Button.new("probe").h(30).on_click((_e, cx) => cx.notify()).child(`moves=${this.moves.join(",")}`)))
+      .child(v_flex().id("list").flex_1().min_h(0).overflow_y_scroll().track_scroll(this.handle)
+        .children(Array.from({ length: 120 }, (_, i) => div().id(`r${i}`).h(40).flex_none()
+          .on_mouse_move((e, _cx) => { this.moves.push(`${i}:${Math.round(e.local_position.y)}`); })
+          .child(`row ${i}`))));
+  }
+}
+"#;
+
+/// The rows and row-local heights a script's `on_mouse_move` saw for moves
+/// sent between wheel turns, without a frame drawn for the moves; and how
+/// many rows and views replayed.
+fn moves_after_wheels(cx: &mut TestAppContext, on: bool, scroll_views: bool) -> (String, gpui::RasterStats) {
+    super::force(Some(on));
+    super::force_scroll(Some(scroll_views));
+    crate::ram_cache::force(Some(true));
+    cx.update(crate::init);
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let view_type = runtime.load_source("moves.js", MOVES).expect("load");
+    let for_view = Rc::clone(&runtime);
+    let moves = Rc::new(RefCell::new(None));
+    let moves_for_root = Rc::clone(&moves);
+    let window = cx.add_window(move |window, cx| {
+        let object = for_view.instantiate(&view_type, window, cx).expect("instantiate");
+        let view = cx.new(|_| ScriptView::new(for_view, object));
+        *moves_for_root.borrow_mut() = Some(view.clone());
+        crate::root::ShellRoot::new(view.into(), window, cx)
+    });
+    let view = moves.borrow_mut().take().expect("moves view");
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let mut stats = gpui::RasterStats::default();
+    for step in 0..8 {
+        context.simulate_event(ScrollWheelEvent {
+            position: point(px(200.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-23.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        });
+        let drawn = context.update(|window, _| window.raster_stats());
+        stats.replayed += drawn.replayed;
+        stats.views += drawn.views;
+        let position = point(px(60.), px(300. + step as f32));
+        context.update(|window, cx| {
+            window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() }), cx)
+        });
+    }
+    context.simulate_click(point(px(12.), px(15.)), Modifiers::default());
+    context.run_until_parked();
+    context.update(|window, cx| window.draw(cx).clear(cx));
+    let tree = context.update(|_, cx| view.read(cx).snapshot().map(crate::RenderSnapshot::debug_tree)).unwrap_or_default();
+    super::force(None);
+    super::force_scroll(None);
+    crate::ram_cache::force(None);
+    (tree.lines().find(|line| line.contains("moves=")).unwrap_or_default().trim().to_owned(), stats)
+}
+
+#[gpui::test]
+fn a_move_after_a_wheel_reaches_a_replayed_row_where_it_is(cx: &mut TestAppContext) {
+    let (live, _) = moves_after_wheels(cx, false, false);
+    let (rows, by_rows) = moves_after_wheels(cx, true, false);
+    let (views, by_views) = moves_after_wheels(cx, true, true);
+    println!("\n[moves] live  {live}\n[moves] rows  {rows}\n[moves] views {views}\n");
+    assert!(live.matches(':').count() >= 8, "too few moves heard: {live}");
+    assert!(by_rows.replayed > 0, "no row replayed");
+    assert!(by_views.views > 0, "no view replayed");
+    assert_eq!(rows, live, "replayed rows");
+    assert_eq!(views, live, "replayed views");
 }

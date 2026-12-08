@@ -35,6 +35,7 @@ export default class List extends View {
 fn widths(cx: &mut TestAppContext, ram: bool, raster: bool) -> String {
     super::force(Some(ram));
     crate::raster_cache::force(Some(raster));
+    crate::raster_cache::force_scroll(Some(raster));
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -107,6 +108,7 @@ fn widths(cx: &mut TestAppContext, ram: bool, raster: bool) -> String {
         .unwrap_or_default();
     super::force(None);
     crate::raster_cache::force(None);
+    crate::raster_cache::force_scroll(None);
     tree.lines().find(|line| line.contains("widths=")).unwrap_or_default().trim().to_owned()
 }
 
@@ -165,6 +167,7 @@ fn probe(cx: &mut TestAppContext, list: &str, ram: bool, raster: bool) -> (Strin
     let skipped = super::offscreen::skipped();
     super::force(Some(ram));
     crate::raster_cache::force(Some(raster));
+    crate::raster_cache::force_scroll(Some(raster));
     cx.update(crate::init);
     let runtime = ShellRuntime::new_isolated().expect("runtime");
     cx.update(|cx| runtime.set_global(cx));
@@ -231,6 +234,7 @@ fn probe(cx: &mut TestAppContext, list: &str, ram: bool, raster: bool) -> (Strin
     let after = tree(&mut context);
     super::force(None);
     crate::raster_cache::force(None);
+    crate::raster_cache::force_scroll(None);
     let sizes = after.lines().find(|line| line.contains("sizes=")).unwrap_or_default().trim().to_owned();
     (format!("{sizes} idle_changed={}", before != after), super::offscreen::skipped() - skipped)
 }
