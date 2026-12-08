@@ -1330,6 +1330,21 @@ impl ThumbGeometry {
     }
 }
 
+// HERDR: RASTER-CACHE: where the thumb sits for the handle's offset now.
+fn thumb_position(handle: &Rc<dyn ScrollbarHandle>, geometry: ThumbGeometry, vertical: bool) -> Rc<dyn Fn() -> Point<Pixels>> {
+    let handle = handle.clone();
+    Rc::new(move || {
+        let offset = handle.offset();
+        if vertical { point(px(0.), geometry.start(offset.y)) } else { point(geometry.start(offset.x), px(0.)) }
+    })
+}
+
+// HERDR: RASTER-CACHE: a fully shown bar moves with its view's replay instead of rendering the view.
+fn moves_with_replay(state: &ScrollbarState, view: EntityId, cx: &App) -> bool {
+    let shown = state.get().visibility.sample(Instant::now());
+    !shown.running && shown.opacity >= 1.0 && cx.raster_scrolls(view)
+}
+
 impl Element for Scrollbar {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -1712,6 +1727,7 @@ impl Element for Scrollbar {
 
                     window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
 
+                    let thumb_position = thumb_position(&self.scroll_handle, geometry, is_vertical); // HERDR: RASTER-CACHE:
                     let paint = |cx: &mut Window| {
                         cx.paint_quad(fill(painted_bounds, painted_track_bg));
 
@@ -1738,9 +1754,11 @@ impl Element for Scrollbar {
                             border_style: BorderStyle::default(),
                         });
 
+                        cx.raster_follow_start(thumb_position.clone()); // HERDR: RASTER-CACHE:
                         cx.paint_quad(
                             fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius),
                         );
+                        cx.raster_follow_end(); // HERDR: RASTER-CACHE:
                     };
                     // GPUI Fast keeps the layer bounds to record scroll layers.
                     #[cfg(feature = "gpui-fast")]
@@ -1759,6 +1777,7 @@ impl Element for Scrollbar {
                                         scroll_handle.offset(),
                                         Some(Instant::now()),
                                     ));
+                                    if moves_with_replay(&state, view_id, cx) { return; } // HERDR: RASTER-CACHE:
                                     cx.notify(view_id);
                                 }
                             }
